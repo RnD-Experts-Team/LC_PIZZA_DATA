@@ -329,7 +329,10 @@ class ExportingController extends Controller
     }
 
     /**
-     * Get order columns for chunk() - since tables don't have auto-increment 'id'
+     * Sort columns for chunk(). chunk() pages with LIMIT/OFFSET, so the sort must be unique:
+     * with only store + date, rows of one store-day could come back in a different order on
+     * each page, and rows at a page edge were exported twice while others were skipped.
+     * Every table has an auto-increment id, so it ends the sort and breaks every tie.
      */
     protected function getOrderColumnsForModel(string $model): array
     {
@@ -363,7 +366,7 @@ class ExportingController extends Controller
             'hourly_item_summary' => ['franchise_store', 'business_date', 'hour', 'item_id'],
         ];
 
-        return $orderMap[$model] ?? ['franchise_store', 'business_date'];
+        return [...($orderMap[$model] ?? ['franchise_store', 'business_date']), 'id'];
     }
 
     /**
