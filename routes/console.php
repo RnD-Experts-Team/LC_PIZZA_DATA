@@ -40,6 +40,21 @@ Schedule::command("import:backfill --start={$sevenDaysAgo} --end={$yesterday}")
     ->appendOutputTo(storage_path('logs/import-backfill-final.log'))
     ->name('import-backfill-final');
 
+// LATE CORRECTIONS (days 8-30 back, once a night)
+// Refunds and reversals can be posted after a day leaves the 7-day window above; without this
+// pass they never reached us (Refunded stayed "No", the Reversal row was missing). Re-importing
+// replaces those store-days with the source's current data; the rebuild below re-sums them.
+$lateStart = now()->subDays(30)->toDateString();
+$lateEnd = now()->subDays(8)->toDateString();
+
+Schedule::command("import:backfill --start={$lateStart} --end={$lateEnd}")
+    ->dailyAt('01:30')
+    ->timezone('America/New_York')
+    ->withoutOverlapping()
+    ->onOneServer()
+    ->appendOutputTo(storage_path('logs/import-backfill-late.log'))
+    ->name('import-backfill-late');
+
 // ════════════════════════════════════════════════════════════════════════════════════════════
 // AGGREGATIONS (REBUILD - AFTER FINAL IMPORT)
 // ════════════════════════════════════════════════════════════════════════════════════════════
@@ -71,6 +86,16 @@ Schedule::command("aggregation:rebuild --start={$aggStart} --end={$aggEnd} --sta
     ->runInBackground()
     ->appendOutputTo(storage_path('logs/aggregation-daily-afternoon.log'))
     ->name('aggregation-daily-afternoon');
+
+// LATE CORRECTIONS PASS: re-sums the days 8-30 back that the 01:30 late import refreshed.
+Schedule::command("aggregation:rebuild --start={$lateStart} --end={$lateEnd} --stages={$aggStages}")
+    ->dailyAt('05:00')
+    ->timezone('America/New_York')
+    ->withoutOverlapping()
+    ->onOneServer()
+    ->runInBackground()
+    ->appendOutputTo(storage_path('logs/aggregation-late.log'))
+    ->name('aggregation-late');
 
 // ════════════════════════════════════════════════════════════════════════════════════════════
 // PARTITION SCHEDULES

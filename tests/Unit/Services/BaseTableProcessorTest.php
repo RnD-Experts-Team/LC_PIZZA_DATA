@@ -105,4 +105,47 @@ class BaseTableProcessorTest extends TestCase
 
         $this->assertEquals(1, $count);
     }
+
+    /** @test */
+    public function a_reimported_store_day_drops_orders_the_source_no_longer_has()
+    {
+        $row = fn (string $date, string $order, string $royalty) => [
+            'franchise_store' => '03795-00004',
+            'business_date' => $date,
+            'order_id' => $order,
+            'transaction_type' => 'Original',
+            'royalty_obligation' => $royalty,
+        ];
+
+        // First import: the source files order 1261109 under 11-17.
+        (new DetailOrdersProcessor())->process([
+            $row('2026-11-17', '1261100', '10.00'),
+            $row('2026-11-17', '1261109', '11.98'),
+        ], '2026-11-17');
+
+        // Later imports (each a new processor, like every daily import): the source moved
+        // 1261109 to 11-18, so the 11-17 file no longer lists it.
+        (new DetailOrdersProcessor())->process([$row('2026-11-17', '1261100', '10.00')], '2026-11-17');
+        (new DetailOrdersProcessor())->process([$row('2026-11-18', '1261109', '11.98')], '2026-11-18');
+
+        $orders = DB::connection('operational')->table('detail_orders_hot')
+            ->orderBy('business_date')->orderBy('order_id')
+            ->get(['business_date', 'order_id'])
+            ->map(fn ($r) => substr((string) $r->business_date, 0, 10) . ' ' . $r->order_id)
+            ->all();
+
+        $this->assertSame(['2026-11-17 1261100', '2026-11-18 1261109'], $orders);
+    }
+
+    /** @test */
+    public function an_order_listed_twice_in_one_file_keeps_one_row()
+    {
+        $row = ['franchise_store' => '03795-00004', 'business_date' => '2026-11-17', 'order_id' => '1', 'transaction_type' => 'Original'];
+
+        (new DetailOrdersProcessor())->process([$row + ['gross_sales' => '5.00'], $row + ['gross_sales' => '6.00']], '2026-11-17');
+
+        $rows = DB::connection('operational')->table('detail_orders_hot')->get();
+        $this->assertCount(1, $rows);
+        $this->assertEquals(6.00, $rows[0]->gross_sales);
+    }
 }
