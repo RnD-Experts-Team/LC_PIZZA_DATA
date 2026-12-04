@@ -300,28 +300,62 @@ class ReportsController extends Controller
 
     /**
      * GET /api/reports/scheduling-insights/{store}?start_date=&end_date=
+     * GET /api/reports/scheduling-insights/{store}?weeks=YYYY-MM-DD,YYYY-MM-DD
      *
      * Hourly sales per weekday over a window of business weeks, for the
      * scheduling screen. Without dates: the four complete Tuesday-Monday weeks
      * before the week containing today.
+     *
+     * `weeks` (comma-separated week-start dates) replaces the window: each entry
+     * is that date plus the 6 days after it. Weeks need not touch, e.g. the
+     * last 12 weeks plus the same week last year; only those dates are averaged.
      */
     public function schedulingInsights(Request $request, SchedulingInsightsService $insights, string $store): JsonResponse
     {
-        $dates = $request->validate([
+        $input = $request->validate([
             'start_date' => ['nullable', 'date_format:Y-m-d', 'required_with:end_date'],
             'end_date' => ['nullable', 'date_format:Y-m-d', 'required_with:start_date', 'after_or_equal:start_date'],
+            'weeks' => [
+                'nullable', 'bail', 'string', 'regex:/^\d{4}-\d{2}-\d{2}(,\d{4}-\d{2}-\d{2})*$/',
+                // The regex lets 2026-13-45 through.
+                static function (string $attribute, mixed $value, \Closure $fail): void {
+                    foreach (explode(',', (string) $value) as $day) {
+                        $parsed = CarbonImmutable::createFromFormat('!Y-m-d', $day);
+                        if ($parsed === false || $parsed->format('Y-m-d') !== $day) {
+                            $fail("The {$attribute} field must only contain valid dates.");
+
+                            return;
+                        }
+                    }
+                },
+            ],
         ]);
 
-        if (isset($dates['start_date'])) {
-            $start = CarbonImmutable::parse($dates['start_date'])->startOfDay();
-            $end = CarbonImmutable::parse($dates['end_date'])->startOfDay();
+        $dates = [];
+        if (isset($input['weeks'])) {
+            foreach (array_unique(explode(',', $input['weeks'])) as $weekStart) {
+                $first = CarbonImmutable::parse($weekStart)->startOfDay();
+                for ($i = 0; $i < 7; $i++) {
+                    $dates[$first->addDays($i)->toDateString()] = true;
+                }
+            }
+            $dates = array_keys($dates);
         } else {
-            $thisWeek = CarbonImmutable::today()->startOfWeek(CarbonInterface::TUESDAY);
-            $start = $thisWeek->subDays(28);
-            $end = $thisWeek->subDay();
+            if (isset($input['start_date'])) {
+                $start = CarbonImmutable::parse($input['start_date'])->startOfDay();
+                $end = CarbonImmutable::parse($input['end_date'])->startOfDay();
+            } else {
+                $thisWeek = CarbonImmutable::today()->startOfWeek(CarbonInterface::TUESDAY);
+                $start = $thisWeek->subDays(28);
+                $end = $thisWeek->subDay();
+            }
+
+            for ($d = $start; $d->lte($end); $d = $d->addDay()) {
+                $dates[] = $d->toDateString();
+            }
         }
 
-        return response()->json($insights->getInsights($store, $start, $end));
+        return response()->json($insights->getInsights($store, $dates));
     }
 
     /**

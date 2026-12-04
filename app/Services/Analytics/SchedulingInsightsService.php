@@ -16,6 +16,10 @@ use Illuminate\Support\Facades\Cache;
  * hour, what a typical day looks like across the window's weeks, so a manager
  * can see how busy each hour usually is while building the schedule.
  *
+ * The history is a set of business dates rather than one continuous window:
+ * managers pick which weeks to average, so the weeks can be far apart (e.g. the
+ * last 12 weeks plus the same week last year) and nothing in between counts.
+ *
  * Rules:
  *  - a date with no sales at all (closed, outage) is skipped and does not count
  *    towards that weekday's average;
@@ -48,17 +52,29 @@ class SchedulingInsightsService
         'digital_sales' => 'digital_sales',
     ];
 
-    public function getInsights(string $store, CarbonImmutable $start, CarbonImmutable $end): array
+    /**
+     * @param list<string> $dates Y-m-d business dates to average over; any order, may repeat, may be far apart.
+     */
+    public function getInsights(string $store, array $dates): array
     {
-        $key = sprintf('scheduling-insights:%s:%s:%s', $store, $start->toDateString(), $end->toDateString());
+        $dates = $this->normalize($dates);
+        $key = sprintf('scheduling-insights:%s:%s', $store, md5(implode(',', $dates)));
 
         return Cache::remember(
             $key,
             self::CACHE_SECONDS,
-            function () use ($store, $start, $end) {
+            function () use ($store, $dates) {
+                // One range per run of consecutive dates, so a week last year does
+                // not read the whole year between it and the recent weeks.
+                $runs = $this->runs($dates);
+
                 $rows = HourlyStoreSummary::query()
                     ->where('franchise_store', $store)
-                    ->whereBetween('business_date', [$start->toDateString(), $end->toDateString()])
+                    ->where(static function ($query) use ($runs): void {
+                        foreach ($runs as [$first, $last]) {
+                            $query->orWhereBetween('business_date', [$first, $last]);
+                        }
+                    })
                     ->get([
                         'business_date', 'hour', 'royalty_obligation', 'total_orders', 'customer_count',
                         'delivery_sales', 'carryout_sales', 'drive_thru_sales', 'digital_sales',
@@ -78,7 +94,7 @@ class SchedulingInsightsService
                     ])
                     ->all();
 
-                return $this->buildFromRows($store, $start, $end, $rows);
+                return $this->buildFromRows($store, $dates, $rows);
             }
         );
     }
@@ -86,14 +102,13 @@ class SchedulingInsightsService
     /**
      * Pure: no database, no framework state. Everything a test needs to drive.
      *
+     * @param list<string> $dates Y-m-d business dates to include; any order
      * @param list<array<string, mixed>> $rows one per (business_date, hour)
      */
-    public function buildFromRows(
-        string $store,
-        CarbonImmutable $start,
-        CarbonImmutable $end,
-        array $rows
-    ): array {
+    public function buildFromRows(string $store, array $dates, array $rows): array
+    {
+        $window = $this->normalize($dates);
+
         // date => hour => row
         $byDate = [];
         $dayTotals = [];
@@ -106,9 +121,8 @@ class SchedulingInsightsService
         // Which dates count, and which weekday each belongs to.
         $counted = [];
         $skipped = [];
-        for ($d = $start; $d->lte($end); $d = $d->addDay()) {
-            $date = $d->toDateString();
-            $weekday = $d->dayOfWeek;
+        foreach ($window as $date) {
+            $weekday = CarbonImmutable::parse($date)->dayOfWeek;
 
             if (($dayTotals[$date] ?? 0.0) > 0) {
                 $counted[$weekday][] = $date;
@@ -166,8 +180,9 @@ class SchedulingInsightsService
         return [
             'filtering' => [
                 'store' => $store,
-                'start_date' => $start->toDateString(),
-                'end_date' => $end->toDateString(),
+                // Earliest and latest included date; the weeks in between may not be included.
+                'start_date' => $window[0] ?? null,
+                'end_date' => $window === [] ? null : $window[count($window) - 1],
                 'week_start_dow' => 2,
             ],
             'weekdays' => $weekdays,
@@ -176,6 +191,45 @@ class SchedulingInsightsService
         ];
     }
 
+    /**
+     * @param list<string> $dates
+     * @return list<string> sorted, unique
+     */
+    private function normalize(array $dates): array
+    {
+        $dates = array_values(array_unique($dates));
+        sort($dates);
+
+        return $dates;
+    }
+
+    /**
+     * Groups sorted dates into runs of consecutive days.
+     *
+     * @param list<string> $dates sorted, unique
+     * @return list<array{0: string, 1: string}> [first, last] of each run
+     */
+    private function runs(array $dates): array
+    {
+        $runs = [];
+        $first = $last = null;
+
+        foreach ($dates as $date) {
+            if ($last !== null && CarbonImmutable::parse($last)->addDay()->toDateString() === $date) {
+                $last = $date;
+                continue;
+            }
+            if ($first !== null) {
+                $runs[] = [$first, $last];
+            }
+            $first = $last = $date;
+        }
+        if ($first !== null) {
+            $runs[] = [$first, $last];
+        }
+
+        return $runs;
+    }
 
     /**
      * @param list<string> $dates
