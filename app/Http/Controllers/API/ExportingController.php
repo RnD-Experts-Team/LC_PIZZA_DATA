@@ -9,16 +9,21 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Database\Query\Builder;
 
 class ExportingController extends Controller
 {
     protected const CHUNK_SIZE = 5000;
 
+    /** The most item ids one export may filter on. */
+    protected const MAX_ITEM_IDS = 1000;
+
     /**
      * CSV export
      * GET /api/export/csv?start=2025-01-01&end=2025-12-31&store=03795&model=detail_orders
      * GET /api/export/csv?model=all (exports all models as ZIP)
+     * GET /api/export/csv?model=hourly_item_summary&item_ids=101001,101002 (only those items; see parseItemIds)
      */
     public function exportCSV(Request $request)
     {
@@ -29,6 +34,7 @@ class ExportingController extends Controller
         $startDate = null;
         $endDate = null;
         $store = null;
+        $itemIds = null;
 
         try {
             $validated = $request->validate([
@@ -42,13 +48,15 @@ class ExportingController extends Controller
             $endDate = !empty($validated['end']) ? Carbon::parse($validated['end']) : null;
             $store = $validated['store'] ?? null;
             $model = $validated['model'];
-
+            $itemIds = $this->parseItemIds($request, $model);
 
             if ($model === 'all') {
                 return $this->exportAllModelsZip($startDate, $endDate, $store);
             }
 
-            return $this->exportSingleModelCsv($model, $startDate, $endDate, $store);
+            return $this->exportSingleModelCsv($model, $startDate, $endDate, $store, $itemIds);
+        } catch (ValidationException $e) {
+            throw $e;
         } catch (\Throwable $e) {
             $this->logExportException($e, [
                 'type' => 'csv',
@@ -56,6 +64,7 @@ class ExportingController extends Controller
                 'start' => $startDate?->toDateString(),
                 'end' => $endDate?->toDateString(),
                 'store' => $store,
+                'item_ids' => $itemIds,
             ]);
 
             return response()->json([
@@ -70,6 +79,7 @@ class ExportingController extends Controller
     /**
      * JSON export
      * GET /api/export/json?start=2025-01-01&end=2025-12-31&store=03795&model=detail_orders&limit=1000
+     * item_ids filters the item models, as for CSV.
      */
     public function exportJson(Request $request)
     {
@@ -89,13 +99,14 @@ class ExportingController extends Controller
         $store = $validated['store'] ?? null;
         $model = $validated['model'];
         $limit = $validated['limit'] ?? null;
-
+        $itemIds = $this->parseItemIds($request, $model);
 
         try {
             if ($this->isAggregationTable($model)) {
                 $q = $this->buildAggregationQuery($model, $startDate, $endDate);
                 if ($store)
                     $q->where('franchise_store', $store);
+                $this->applyItemFilter($q, $itemIds);
                 if ($limit)
                     $q->limit($limit);
 
@@ -114,6 +125,7 @@ class ExportingController extends Controller
             foreach ($queries as $q) {
                 if ($store)
                     $q->where('franchise_store', $store);
+                $this->applyItemFilter($q, $itemIds);
 
                 if ($limit) {
                     $remaining = $limit - $all->count();
@@ -137,6 +149,7 @@ class ExportingController extends Controller
                 'start' => $startDate?->toDateString(),
                 'end' => $endDate?->toDateString(),
                 'store' => $store,
+                'item_ids' => $itemIds,
                 'limit' => $limit,
             ]);
 
@@ -156,7 +169,8 @@ class ExportingController extends Controller
         string $model,
         ?Carbon $startDate,
         ?Carbon $endDate,
-        ?string $store
+        ?string $store,
+        ?array $itemIds = null
     ) {
         $columns = $this->getColumnsForModel($model);
         $filename = $this->makeFilename($model, $startDate, $endDate, $store, 'csv');
@@ -174,7 +188,7 @@ class ExportingController extends Controller
 
         try {
             fputcsv($fh, $columns);
-            $this->writeCsvRowsForModel($fh, $model, $startDate, $endDate, $store, $columns);
+            $this->writeCsvRowsForModel($fh, $model, $startDate, $endDate, $store, $columns, $itemIds);
         } finally {
             fclose($fh);
         }
@@ -268,12 +282,14 @@ class ExportingController extends Controller
         ?Carbon $startDate,
         ?Carbon $endDate,
         ?string $store,
-        array $columns
+        array $columns,
+        ?array $itemIds = null
     ): void {
         if ($this->isAggregationTable($model)) {
             $q = $this->buildAggregationQuery($model, $startDate, $endDate);
             if ($store)
                 $q->where('franchise_store', $store);
+            $this->applyItemFilter($q, $itemIds);
 
             $orderColumns = $this->getOrderColumnsForModel($model);
             foreach ($orderColumns as $col) {
@@ -303,6 +319,7 @@ class ExportingController extends Controller
         foreach ($queries as $q) {
             if ($store)
                 $q->where('franchise_store', $store);
+            $this->applyItemFilter($q, $itemIds);
 
             $tableName = $q->from;
 
@@ -388,6 +405,78 @@ class ExportingController extends Controller
         }
 
         @file_put_contents(storage_path('logs/export_errors.log'), json_encode($payload) . PHP_EOL, FILE_APPEND);
+    }
+
+    /**
+     * The models whose item_id is the POS menu item id, so item_ids can filter them.
+     * waste (cv_item_id) and alta_inventory_waste (inventory item ids) use other ids.
+     */
+    protected function getItemModels(): array
+    {
+        return [
+            'order_line',
+            'summary_items',
+            'yearly_item_summary',
+            'weekly_item_summary',
+            'quarterly_item_summary',
+            'monthly_item_summary',
+            'daily_item_summary',
+            'hourly_item_summary',
+        ];
+    }
+
+    /**
+     * item_ids: comma separated (item_ids=101001,101002) or repeated (item_ids[]=101001&item_ids[]=101002).
+     * Absent or empty means every item. Only the item models take it.
+     *
+     * @return string[]|null the distinct ids, or null for no filter
+     */
+    protected function parseItemIds(Request $request, string $model): ?array
+    {
+        $value = $request->query('item_ids');
+        if ($value === null || $value === '' || $value === []) {
+            return null;
+        }
+
+        if (!in_array($model, $this->getItemModels(), true)) {
+            throw ValidationException::withMessages([
+                'item_ids' => 'item_ids only applies to these models: ' . implode(', ', $this->getItemModels()),
+            ]);
+        }
+
+        $items = is_array($value) ? $value : explode(',', (string) $value);
+        $ids = [];
+        foreach ($items as $item) {
+            if (!is_string($item) && !is_int($item)) {
+                throw ValidationException::withMessages(['item_ids' => 'item_ids must be a list of item ids.']);
+            }
+            $item = trim((string) $item);
+            if ($item === '') {
+                continue;
+            }
+            if (strlen($item) > 20) {
+                throw ValidationException::withMessages(['item_ids' => "Item id is too long: {$item}"]);
+            }
+            $ids[$item] = true;
+        }
+
+        if ($ids === []) {
+            return null;
+        }
+        if (count($ids) > self::MAX_ITEM_IDS) {
+            throw ValidationException::withMessages([
+                'item_ids' => 'Cannot request more than ' . self::MAX_ITEM_IDS . ' item ids.',
+            ]);
+        }
+
+        return array_map('strval', array_keys($ids));
+    }
+
+    protected function applyItemFilter(Builder $q, ?array $itemIds): void
+    {
+        if ($itemIds !== null) {
+            $q->whereIn('item_id', $itemIds);
+        }
     }
 
     protected function isAggregationTable(string $model): bool
