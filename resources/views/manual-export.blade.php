@@ -400,6 +400,11 @@
                 </div>
 
                 <div class="form-group">
+                    <label>Item IDs (optional, item models only)</label>
+                    <input id="itemIds" class="store-input" type="text" placeholder="e.g. 101001,101002">
+                </div>
+
+                <div class="form-group">
                     <label>Start Date</label>
                     <input id="start" type="date">
                 </div>
@@ -452,6 +457,8 @@
             start: document.getElementById('start').value,
             end: document.getElementById('end').value,
         });
+        const itemIds = document.getElementById('itemIds').value.trim();
+        if (itemIds) params.set('item_ids', itemIds);
 
         const url = `/api/export/csv?${params.toString()}`;
 
