@@ -13,6 +13,14 @@ use Illuminate\Support\Facades\Log;
 class Networked
 {
     /**
+     * Little Caesars asks every reporting API call (Token and GetReportBlobs) to carry
+     * this header, so their bot protection can tell our exports from bot traffic
+     * (API Data Update, December 9th, 2026). Not needed on the blob download.
+     */
+    public const SOURCE_HEADER = 'x-lce-source';
+    public const SOURCE_VALUE = 'cv-data-export';
+
+    /**
      * Fetch OAuth access token (existing implementation)
      */
     public function fetchAccessToken(Client $http): string
@@ -29,6 +37,7 @@ class Networked
                 'headers' => [
                     'Accept' => 'application/json,text/plain,*/*',
                     'Content-Type' => 'application/x-www-form-urlencoded',
+                    self::SOURCE_HEADER => self::SOURCE_VALUE,
                 ],
                 'timeout' => 60,
                 'connect_timeout' => 15,
@@ -71,6 +80,7 @@ class Networked
                     'HMacAuthorizationHeader' => $hmacHeader,
                     'Authorization' => 'bearer ' . $bearer,
                     'Content-Type' => 'application/json',
+                    self::SOURCE_HEADER => self::SOURCE_VALUE,
                 ],
                 'http_errors' => false,
                 'timeout' => 90,
