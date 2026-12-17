@@ -19,6 +19,10 @@ class EventRouter
             ? 'hiring.testing.v1'
             : 'hiring.v1';
 
+        $toolboxPrefix = $devMode
+            ? 'toolbox.testing.v1'
+            : 'toolbox.v1';
+
         $this->map = [
             // USERS
             "{$authPrefix}.user.created" => \App\Services\EventConsume\Handlers\UserCreatedHandler::class,
@@ -34,6 +38,12 @@ class EventRouter
             // HIRING
             "{$hiringPrefix}.employee.created" => \App\Services\EventConsume\Handlers\EmployeeCreatedHandler::class,
             "{$hiringPrefix}.employee.updated" => \App\Services\EventConsume\Handlers\EmployeeUpdatedHandler::class,
+
+            // INCENTIVES (from the Toolbox)
+            "{$toolboxPrefix}.incentive.dispute.submitted" => \App\Services\EventConsume\Handlers\IncentiveDisputeSubmittedHandler::class,
+            "{$toolboxPrefix}.incentive.dispute.attachment_added" => \App\Services\EventConsume\Handlers\IncentiveDisputeAttachmentAddedHandler::class,
+            "{$toolboxPrefix}.incentive.coverage.recorded" => \App\Services\EventConsume\Handlers\IncentiveCoverageRecordedHandler::class,
+            "{$toolboxPrefix}.incentive.coverage.deleted" => \App\Services\EventConsume\Handlers\IncentiveCoverageDeletedHandler::class,
         ];
     }
 

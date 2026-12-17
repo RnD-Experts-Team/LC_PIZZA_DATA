@@ -22,6 +22,7 @@ use App\Http\Controllers\API\{
     LcArchiveExportController,
     HnrPlusController,
     DoughSauceController,
+    Incentives,
 };
 
 
@@ -178,6 +179,73 @@ Route::prefix('stores/{store_id}/goals')->middleware(['throttle:api', 'auth.toke
     Route::post('/', [GoalController::class, 'store']);
     Route::put('/{goal}', [GoalController::class, 'update']);
     Route::delete('/{goal}', [GoalController::class, 'destroy']);
+});
+
+// ════════════════════════════════════════════════════════════════════════════════════════════
+// STORE-MANAGER INCENTIVES (BACKEND_DESIGN.md). One route per action: pizzasys decides by
+// method + path, so each permission gets its own path. Weeks are their Tuesday (Y-m-d),
+// months are Y-m.
+// ════════════════════════════════════════════════════════════════════════════════════════════
+
+Route::prefix('goals')->middleware(['throttle:api', 'auth.token.store'])->name('goals.')->group(function () {
+    Route::get('week', [Incentives\GoalWeekController::class, 'show'])->name('week.show');
+    Route::put('week', [Incentives\GoalWeekController::class, 'update'])->name('week.update');
+    Route::post('copy', [Incentives\GoalWeekController::class, 'copy'])->name('copy');
+    Route::get('changes', [Incentives\GoalWeekController::class, 'changes'])->name('changes');
+    Route::get('template.csv', [Incentives\GoalWeekController::class, 'template'])->name('template');
+    Route::post('import', [Incentives\GoalWeekController::class, 'import'])->name('import');
+});
+
+Route::get('stores/{store_id}/incentives/weeks/{week}', [Incentives\WeekController::class, 'storeCard'])
+    ->middleware(['throttle:api', 'auth.token.store'])->name('incentives.store-card');
+
+Route::prefix('incentives')->middleware(['throttle:api', 'auth.token.store'])->name('incentives.')->group(function () {
+    Route::get('config', [Incentives\WeekController::class, 'config'])->name('config');
+
+    // Weekly scorecard
+    Route::get('weeks/{week}/preview', [Incentives\WeekController::class, 'preview'])->name('weeks.preview');
+    Route::put('weeks/{week}/manual', [Incentives\WeekController::class, 'manual'])->name('weeks.manual');
+    Route::post('weeks/{week}/overrides', [Incentives\WeekController::class, 'override'])->name('weeks.overrides.store');
+    Route::get('weeks/{week}/overrides', [Incentives\WeekController::class, 'overrides'])->name('weeks.overrides.index');
+    Route::post('weeks/{week}/publish', [Incentives\WeekController::class, 'publish'])->name('weeks.publish');
+    Route::post('weeks/{week}/labor/refresh', [Incentives\WeekController::class, 'laborRefresh'])->name('weeks.labor.refresh');
+    Route::get('weeks/{week}', [Incentives\WeekController::class, 'show'])->name('weeks.show');
+
+    // Disputes (submitted in the Toolbox)
+    Route::get('disputes', [Incentives\DisputeController::class, 'index'])->name('disputes.index');
+    Route::post('disputes/{dispute}/recommend', [Incentives\DisputeController::class, 'recommend'])->name('disputes.recommend');
+    Route::post('dispute-items/{item}/decide', [Incentives\DisputeController::class, 'decide'])->name('dispute-items.decide');
+
+    // People and "who worked where"
+    Route::get('people', [Incentives\PeopleController::class, 'people'])->name('people.index');
+    Route::put('people/{userId}', [Incentives\PeopleController::class, 'updatePerson'])->whereNumber('userId')->name('people.update');
+    Route::get('assignments', [Incentives\PeopleController::class, 'assignments'])->name('assignments.index');
+    Route::get('assignments/template.csv', [Incentives\PeopleController::class, 'template'])->name('assignments.template');
+    Route::post('assignments/import', [Incentives\PeopleController::class, 'import'])->name('assignments.import');
+    Route::get('pending-people', [Incentives\PeopleController::class, 'pending'])->name('pending-people.index');
+    Route::post('pending-people/{pendingPerson}/link', [Incentives\PeopleController::class, 'linkPending'])->name('pending-people.link');
+    Route::delete('pending-people/{pendingPerson}', [Incentives\PeopleController::class, 'removePending'])->name('pending-people.destroy');
+    Route::put('assignments/{assignment}', [Incentives\PeopleController::class, 'updateAssignment'])->name('assignments.update');
+    Route::get('coverages', [Incentives\PeopleController::class, 'coverages'])->name('coverages.index');
+
+    // Month and KPI
+    Route::get('months/{month}/setup', [Incentives\MonthController::class, 'setup'])->name('months.setup');
+    Route::put('months/{month}/weeks', [Incentives\MonthController::class, 'weeks'])->name('months.weeks');
+    Route::put('months/{month}/lc-audit', [Incentives\MonthController::class, 'lcAudit'])->name('months.lc-audit');
+    Route::put('months/{month}/store-of-month', [Incentives\MonthController::class, 'storeOfMonth'])->name('months.store-of-month');
+    Route::put('months/{month}/store-of-month/people', [Incentives\MonthController::class, 'storeOfMonthPeople'])->name('months.store-of-month.people');
+    Route::post('months/{month}/lock', [Incentives\MonthController::class, 'lock'])->name('months.lock');
+    Route::get('months/{month}/kpi/preview', [Incentives\MonthController::class, 'kpiPreview'])->name('months.kpi.preview');
+    Route::post('months/{month}/finalize', [Incentives\MonthController::class, 'finalize'])->name('months.finalize');
+    Route::get('months/{month}/kpi', [Incentives\MonthController::class, 'results'])->name('months.kpi');
+    Route::get('kpi/people/{userId}', [Incentives\MonthController::class, 'person'])->whereNumber('userId')->name('kpi.person');
+    Route::get('my-kpi', [Incentives\MonthController::class, 'mine'])->name('kpi.mine');
+    Route::get('months/{month}/export.csv', [Incentives\MonthController::class, 'export'])->name('months.export');
+    Route::post('kpi/{result}/corrections', [Incentives\MonthController::class, 'requestCorrection'])->name('kpi.corrections.store');
+    if (config('incentives.dev_tools') && !app()->environment('production')) {
+        Route::post('dev/event', [Incentives\DevEventController::class, '__invoke'])->name('dev.event');
+    }
+    Route::post('kpi-corrections/{correction}/approve', [Incentives\MonthController::class, 'approveCorrection'])->name('kpi.corrections.approve');
 });
 
 

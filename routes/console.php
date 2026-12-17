@@ -257,3 +257,31 @@ Schedule::command('outbox:publish-pending')
     ->withoutOverlapping()
     ->onOneServer()
     ->name('data-publish-pending');
+// ════════════════════════════════════════════════════════════════════════════════════════════
+// STORE-MANAGER INCENTIVES (weeks run Tuesday..Monday)
+// ════════════════════════════════════════════════════════════════════════════════════════════
+
+// Labor % / OT of the last finished week from the HR project (keeps the specialist's numbers).
+Schedule::command('incentives:pull-labor')
+    ->dailyAt('06:00')
+    ->timezone('America/New_York')
+    ->withoutOverlapping()
+    ->onOneServer()
+    ->appendOutputTo(storage_path('logs/incentives.log'))
+    ->name('incentives-pull-labor');
+
+// Open the new week as a draft.
+Schedule::command('incentives:prepare-week')
+    ->weeklyOn(2, '00:30')
+    ->timezone('America/New_York')
+    ->onOneServer()
+    ->appendOutputTo(storage_path('logs/incentives.log'))
+    ->name('incentives-prepare-week');
+
+// Remind the specialist of missing targets for next week.
+Schedule::command('incentives:remind-targets')
+    ->weeklyOn(2, '09:00')
+    ->timezone('America/New_York')
+    ->onOneServer()
+    ->appendOutputTo(storage_path('logs/incentives.log'))
+    ->name('incentives-remind-targets');
