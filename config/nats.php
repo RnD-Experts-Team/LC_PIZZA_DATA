@@ -65,6 +65,13 @@ return [
             'durable' => $devMode ? env('NATS_HIRING_DURABLE', 'DATA_HIRING_TESTING_CONSUMER') : env('NATS_HIRING_DURABLE', 'DATA_HIRING_CONSUMER'),
             'filter_subject' => $hiringSubject, // match your stream subjects
         ],
+        [
+            // Disputes and coverages from the Toolbox. The stream and durable
+            // consumer are created by hand on the NATS server, like the others.
+            'name' => $devMode ? env('NATS_TOOLBOX_STREAM', 'TOOLBOX_TESTING_EVENTS') : env('NATS_TOOLBOX_STREAM', 'TOOLBOX_EVENTS'),
+            'durable' => $devMode ? env('NATS_TOOLBOX_DURABLE', 'DATA_TOOLBOX_TESTING_CONSUMER') : env('NATS_TOOLBOX_DURABLE', 'DATA_TOOLBOX_CONSUMER'),
+            'filter_subject' => $devMode ? 'toolbox.testing.v1.incentive.>' : 'toolbox.v1.incentive.>',
+        ],
         // Example additional stream later:
         // [
         //   'name' => env('NATS_PROJECT_STREAM', 'PROJECT_EVENTS'),
