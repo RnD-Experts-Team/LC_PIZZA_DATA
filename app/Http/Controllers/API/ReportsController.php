@@ -2485,6 +2485,17 @@ class ReportsController extends Controller
         ];
     }
 
+    /**
+     * The store score for a whole business week (Tuesday..Monday), for the
+     * incentives module (App\Services\Incentives\ReportsScoreSource). Same
+     * formula as the dashboard, evaluated on the week's last day, so there is
+     * one score formula, not two.
+     */
+    public function weeklyStoreScore(string $store, CarbonImmutable $weekStart): array
+    {
+        return $this->buildReport($store, $weekStart->addDays(6)->toDateString())['store_score'] ?? [];
+    }
+
     private function dailySummary(string $store, CarbonImmutable $day): ?DailyStoreSummary
     {
         return DailyStoreSummary::where('franchise_store', $store)
@@ -2923,7 +2934,7 @@ class ReportsController extends Controller
      * flat by 100 instead. Mirrors the source formula:
      *   =IF(actual<=target, 0.1, MAX(0, 0.1 - (actual-target)/100))
      */
-    private function overtimeHoursScoreNew(float $updOt, float $actOt, float $max = self::SCORE_MAX_HNR_PLUS['overtime_hours']): float
+    public static function overtimeHoursScoreNew(float $updOt, float $actOt, float $max = self::SCORE_MAX_HNR_PLUS['overtime_hours']): float
     {
         if ($actOt <= $updOt) {
             return $max;
@@ -2947,7 +2958,7 @@ class ReportsController extends Controller
      *                  IF(actual<lowest, (lowest-actual)*30, 0)))
      * Returns [score, case] where case 1=over ceil, 2=under floor, 3=within.
      */
-    private function laborScore(float $floor, float $ceil, float $actual, float $max = self::SCORE_MAX_HNR_PLUS['normal_hours']): array
+    public static function laborScore(float $floor, float $ceil, float $actual, float $max = self::SCORE_MAX_HNR_PLUS['normal_hours']): array
     {
         if ($actual > $ceil) {
             $deduction = (($actual - $ceil) / 100) * 30;

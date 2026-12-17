@@ -45,18 +45,12 @@ class JetStreamPublisher
 
     public function publish(string $subject, array $payload): array
     {
-        $this->assertSubjectAllowed($subject);
+        $streamName = $this->resolveStream($subject);
 
         $json = json_encode($payload, JSON_UNESCAPED_SLASHES);
 
         if ($json === false) {
             throw new Exception('Failed to encode payload as JSON.');
-        }
-
-        $streamName = (string) config('nats.jetstream.stream');
-
-        if ($streamName === '') {
-            throw new Exception('Missing nats.jetstream.stream.');
         }
 
         $client = $this->makeClient();
@@ -111,6 +105,31 @@ class JetStreamPublisher
         }
 
         return ['raw' => $ack];
+    }
+
+    /**
+     * Which stream a subject goes to: the first entry in nats.publishers whose
+     * subjects match (e.g. data.v1.> -> DATA_EVENTS), else the legacy
+     * nats.jetstream stream (notifications), which keeps its allowlist.
+     */
+    private function resolveStream(string $subject): string
+    {
+        foreach ((array) config('nats.publishers', []) as $publisher) {
+            foreach ((array) ($publisher['subjects'] ?? []) as $pattern) {
+                if ((string) $pattern !== '' && $this->matchesNatsSubject($subject, (string) $pattern)) {
+                    return (string) ($publisher['name'] ?? '');
+                }
+            }
+        }
+
+        $this->assertSubjectAllowed($subject);
+
+        $streamName = (string) config('nats.jetstream.stream');
+        if ($streamName === '') {
+            throw new Exception('Missing nats.jetstream.stream.');
+        }
+
+        return $streamName;
     }
 
     private function assertSubjectAllowed(string $subject): void

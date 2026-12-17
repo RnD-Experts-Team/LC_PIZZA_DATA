@@ -38,6 +38,8 @@ class JetStreamConsumer
         'auth.testing.v1.',
         'hiring.v1.',
         'hiring.testing.v1.',
+        'toolbox.v1.incentive.',
+        'toolbox.testing.v1.incentive.',
     ];
 
     private ?Client $client = null;
