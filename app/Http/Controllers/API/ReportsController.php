@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers\API;
 
+use App\Support\OrderBuckets;
+use App\Http\Controllers\API\Concerns\BuildsBusinessReports;
 use App\Http\Controllers\Controller;
 use App\Models\Aggregation\HourlyStoreSummary;
 use App\Services\Aggregation\IntelligentAggregationService;
@@ -37,17 +39,16 @@ use App\Models\HnrPlusItem;
  */
 class ReportsController extends Controller
 {
+    use BuildsBusinessReports;
+
     /**
      * Cache TTL (seconds)
      * 48 hours = 172800
      */
     private const CACHE_TTL = 172800;
 
-    private const UPSELL_ITEM_IDS = ['201128', '201106'];
-    private const UPSELL_ITEM_NAMES = [
-        '201128' => 'EMB Cheese',
-        '201106' => 'EMB Pepperoni',
-    ];
+    private const UPSELL_ITEM_IDS = OrderBuckets::UPSELL_ITEM_IDS;
+    private const UPSELL_ITEM_NAMES = OrderBuckets::UPSELL_ITEM_NAMES;
     /** Points per unit for the weighted upselling score. */
     private const UPSELLING_SCORE_WEIGHTS = [
         'wings' => 2.25,
@@ -65,7 +66,7 @@ class ReportsController extends Controller
         '101466',
         '101465'
     ];
-    private const IMPORTANT_ITEMS_HNR_ITEM_IDS = ['103001', '101001', '103044', '105001', '201048'];
+    private const IMPORTANT_ITEMS_HNR_ITEM_IDS = OrderBuckets::IMPORTANT_ITEMS_HNR_ITEM_IDS;
 
     // private const PORTIONING_INGREDIENT_IDS = [
     //     404, 3813, 1042, '4660/4621', 1103, 1515, '03', '02',
@@ -88,10 +89,7 @@ class ReportsController extends Controller
     // So a business date on/after the cutoff pulls key 28 from entry_date = date+1.
     private const LABOR_YESTERDAY_KEY_ID = 28;
     private const LABOR_YESTERDAY_KEY_CUTOFF = '2026-07-07';
-    private const IN_STORE_BUCKET = [
-        'placed' => ['Register', 'Drive Thru', 'SoundHoundAgent', 'Phone', 'CallCenterAgent'],
-        'fulfilled' => ['Register', 'Drive-Thru'],
-    ];
+    private const IN_STORE_BUCKET = OrderBuckets::IN_STORE;
 
     // -----------------------------------------------------------------
     // Store report (GET /reports/store), ported from LC_Pizza's
@@ -165,6 +163,16 @@ class ReportsController extends Controller
         'lc_delivery' => 'online_delivery',
         'third_party' => 'doordash',
         'all' => 'register',
+    ];
+
+    /**
+     * DSPR total tips = total tips minus the delivery-related tips, so drivers' tips
+     * don't show up as store tips. These stores only have half of the delivery tips
+     * deducted; every other store has all of them deducted.
+     */
+    private const DSPR_HALF_DELIVERY_TIPS_STORES = [
+        '03795-00002', '03795-00003', '03795-00007', '03795-00008', '03795-00010',
+        '03795-00012', '03795-00016', '03795-00027', '03795-00031',
     ];
 
     /** Unit prices for "All" stores are read from this store. */
@@ -292,28 +300,62 @@ class ReportsController extends Controller
 
     /**
      * GET /api/reports/scheduling-insights/{store}?start_date=&end_date=
+     * GET /api/reports/scheduling-insights/{store}?weeks=YYYY-MM-DD,YYYY-MM-DD
      *
      * Hourly sales per weekday over a window of business weeks, for the
      * scheduling screen. Without dates: the four complete Tuesday-Monday weeks
      * before the week containing today.
+     *
+     * `weeks` (comma-separated week-start dates) replaces the window: each entry
+     * is that date plus the 6 days after it. Weeks need not touch, e.g. the
+     * last 12 weeks plus the same week last year; only those dates are averaged.
      */
     public function schedulingInsights(Request $request, SchedulingInsightsService $insights, string $store): JsonResponse
     {
-        $dates = $request->validate([
+        $input = $request->validate([
             'start_date' => ['nullable', 'date_format:Y-m-d', 'required_with:end_date'],
             'end_date' => ['nullable', 'date_format:Y-m-d', 'required_with:start_date', 'after_or_equal:start_date'],
+            'weeks' => [
+                'nullable', 'bail', 'string', 'regex:/^\d{4}-\d{2}-\d{2}(,\d{4}-\d{2}-\d{2})*$/',
+                // The regex lets 2026-13-45 through.
+                static function (string $attribute, mixed $value, \Closure $fail): void {
+                    foreach (explode(',', (string) $value) as $day) {
+                        $parsed = CarbonImmutable::createFromFormat('!Y-m-d', $day);
+                        if ($parsed === false || $parsed->format('Y-m-d') !== $day) {
+                            $fail("The {$attribute} field must only contain valid dates.");
+
+                            return;
+                        }
+                    }
+                },
+            ],
         ]);
 
-        if (isset($dates['start_date'])) {
-            $start = CarbonImmutable::parse($dates['start_date'])->startOfDay();
-            $end = CarbonImmutable::parse($dates['end_date'])->startOfDay();
+        $dates = [];
+        if (isset($input['weeks'])) {
+            foreach (array_unique(explode(',', $input['weeks'])) as $weekStart) {
+                $first = CarbonImmutable::parse($weekStart)->startOfDay();
+                for ($i = 0; $i < 7; $i++) {
+                    $dates[$first->addDays($i)->toDateString()] = true;
+                }
+            }
+            $dates = array_keys($dates);
         } else {
-            $thisWeek = CarbonImmutable::today()->startOfWeek(CarbonInterface::TUESDAY);
-            $start = $thisWeek->subDays(28);
-            $end = $thisWeek->subDay();
+            if (isset($input['start_date'])) {
+                $start = CarbonImmutable::parse($input['start_date'])->startOfDay();
+                $end = CarbonImmutable::parse($input['end_date'])->startOfDay();
+            } else {
+                $thisWeek = CarbonImmutable::today()->startOfWeek(CarbonInterface::TUESDAY);
+                $start = $thisWeek->subDays(28);
+                $end = $thisWeek->subDay();
+            }
+
+            for ($d = $start; $d->lte($end); $d = $d->addDay()) {
+                $dates[] = $d->toDateString();
+            }
         }
 
-        return response()->json($insights->getInsights($store, $start, $end));
+        return response()->json($insights->getInsights($store, $dates));
     }
 
     /**
@@ -782,7 +824,7 @@ class ReportsController extends Controller
     private function buildUpsellingReport(array $stores, CarbonImmutable $start, CarbonImmutable $end): array
     {
         if (empty($stores)) {
-            $stores = $this->resolveStores('all', $start, $end);
+            $stores = $this->storesWithSales($start, $end);
             sort($stores);
         }
 
@@ -1755,14 +1797,23 @@ class ReportsController extends Controller
      */
     private function buildSalesHistory(string $store, string $date): array
     {
-        $day = CarbonImmutable::parse($date)->startOfDay();
+        return $this->salesHistoryFor([$store], $store, CarbonImmutable::parse($date)->startOfDay());
+    }
+
+    /**
+     * The sales history of one or more stores together (Business Reports sums
+     * the loaded stores): every week since the first data, whatever range is
+     * picked — the same series V1's Sales History card shows for one store.
+     */
+    private function salesHistoryFor(array $stores, string $label, CarbonImmutable $day): array
+    {
 
         // Bucket each business_date into its Tuesday-starting business week (matches
         // isoBusinessWeek()'s Tue-Mon def). DAYOFWEEK: Sun=1..Sat=7 (locale-independent),
         // so (DAYOFWEEK + 4) % 7 = days to subtract to reach the week's Tuesday.
         $weekStartExpr = 'DATE_SUB(business_date, INTERVAL ((DAYOFWEEK(business_date) + 4) % 7) DAY)';
 
-        $rows = DailyStoreSummary::where('franchise_store', $store)
+        $rows = DailyStoreSummary::whereIn('franchise_store', $stores)
             ->selectRaw(
                 "{$weekStartExpr} as week_start,"
                 . ' COALESCE(SUM(royalty_obligation), 0) as total_sales,'
@@ -1791,30 +1842,16 @@ class ReportsController extends Controller
         foreach ($rows as $row) {
             $weekStart = CarbonImmutable::parse($row->week_start);
 
-            // --- Fiscal calendar (mirrors buildCustomerCountAndSalesReport) ---
-            $fiscalYear = $this->fiscalYearOf($weekStart);
-            $yearStart = $this->fiscalYearStart($fiscalYear);
-            $weekIdx = (int) ($yearStart->diffInDays($weekStart) / 7);
-            $periodIdx = (int) floor($weekIdx / 4);
-            $periodNumber = $periodIdx + 1;
-            $weekNumber = $periodIdx * 4 + $weekIdx % 4 + 1;
-
-            // 3-3-3-4 quarters (mirrors quarterBounds); any rare 53rd-week overflow folds into Q4.
-            $quarterNumber = 4;
-            $quarterStartPeriodIdx = 9;
-            $acc = 0;
-            foreach ([3, 3, 3, 4] as $qi => $n) {
-                if ($periodIdx < $acc + $n) {
-                    $quarterNumber = $qi + 1;
-                    $quarterStartPeriodIdx = $acc;
-                    break;
-                }
-                $acc += $n;
-            }
-
-            $periodStart = $yearStart->addWeeks($periodIdx * 4);
-            $quarterStart = $yearStart->addWeeks($quarterStartPeriodIdx * 4);
-            $quarterWeeks = $quarterNumber === 4 ? 16 : 12;
+            [
+                'fiscal_year' => $fiscalYear,
+                'year_start' => $yearStart,
+                'week_number' => $weekNumber,
+                'period_number' => $periodNumber,
+                'quarter_number' => $quarterNumber,
+                'period_start' => $periodStart,
+                'quarter_start' => $quarterStart,
+                'quarter_weeks' => $quarterWeeks,
+            ] = $this->fiscalWeekInfo($weekStart);
 
             // --- Week row (enriched with fiscal labels so the frontend can also regroup client-side) ---
             $weeks[] = [
@@ -1857,13 +1894,49 @@ class ReportsController extends Controller
 
         return [
             'filtering' => [
-                'store' => $store,
+                'store' => $label,
                 'date' => $day->toDateString(),
             ],
             'weeks' => $weeks,
             'periods' => $this->formatSalesBuckets($periods, 'period_number', 'period'),
             'quarters' => $this->formatSalesBuckets($quarters, 'quarter_number', 'quarter'),
             'years' => $this->formatSalesBuckets($years, null, 'year'),
+        ];
+    }
+
+    /**
+     * Fiscal labels of a Tuesday-starting business week: fiscal year, week,
+     * 4-week period and 3-3-3-4 quarter (mirrors quarterBounds; any rare
+     * 53rd-week overflow folds into Q4), with the period/quarter starts.
+     */
+    private function fiscalWeekInfo(CarbonImmutable $weekStart): array
+    {
+        $fiscalYear = $this->fiscalYearOf($weekStart);
+        $yearStart = $this->fiscalYearStart($fiscalYear);
+        $weekIdx = (int) ($yearStart->diffInDays($weekStart) / 7);
+        $periodIdx = (int) floor($weekIdx / 4);
+
+        $quarterNumber = 4;
+        $quarterStartPeriodIdx = 9;
+        $acc = 0;
+        foreach ([3, 3, 3, 4] as $qi => $n) {
+            if ($periodIdx < $acc + $n) {
+                $quarterNumber = $qi + 1;
+                $quarterStartPeriodIdx = $acc;
+                break;
+            }
+            $acc += $n;
+        }
+
+        return [
+            'fiscal_year' => $fiscalYear,
+            'year_start' => $yearStart,
+            'week_number' => $periodIdx * 4 + $weekIdx % 4 + 1,
+            'period_number' => $periodIdx + 1,
+            'quarter_number' => $quarterNumber,
+            'period_start' => $yearStart->addWeeks($periodIdx * 4),
+            'quarter_start' => $yearStart->addWeeks($quarterStartPeriodIdx * 4),
+            'quarter_weeks' => $quarterNumber === 4 ? 16 : 12,
         ];
     }
 
@@ -1964,7 +2037,7 @@ class ReportsController extends Controller
         }
         if (empty($stores)) {
             [$weekStart] = $this->isoBusinessWeek($day);
-            $stores = $this->resolveStores('all', $weekStart, $day);
+            $stores = $this->storesWithSales($weekStart, $day);
             sort($stores);
         }
 
@@ -2101,453 +2174,32 @@ class ReportsController extends Controller
         ]);
     }
 
-    public function multiStoreDashboard(): JsonResponse
+    /** Every store with a daily summary row in the range. */
+    private function storesWithSales(CarbonImmutable $start, CarbonImmutable $end): array
     {
-        $input = request()->all();
-
-        if (empty($input['start_date']) || empty($input['end_date']) || empty($input['stores'])) {
-            throw ValidationException::withMessages([
-                'start_date' => 'start_date is required',
-                'end_date' => 'end_date is required',
-                'stores' => 'stores is required',
-            ]);
-        }
-
-        $startStr = $input['start_date'];
-        $endStr = $input['end_date'];
-        $storesInput = $input['stores'];
-
-        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $startStr) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $endStr)) {
-            throw ValidationException::withMessages([
-                'date_format' => 'start_date and end_date must be in Y-m-d format'
-            ]);
-        }
-
-        $startDate = CarbonImmutable::parse($startStr)->startOfDay();
-        $endDate = CarbonImmutable::parse($endStr)->endOfDay();
-
-        if ($endDate->isBefore($startDate)) {
-            throw ValidationException::withMessages([
-                'end_date' => 'end_date must be after or equal to start_date'
-            ]);
-        }
-
-        $dayCount = (int) $startDate->diffInDays($endDate) + 1;
-        if ($dayCount > 366) {
-            throw ValidationException::withMessages([
-                'date_range' => 'Date range must not exceed 366 days.'
-            ]);
-        }
-
-        if ($storesInput === 'all' || $storesInput === ['all']) {
-            $storesInput = 'all';
-        } elseif (is_array($storesInput)) {
-            if (count($storesInput) > 100) {
-                throw ValidationException::withMessages([
-                    'stores' => 'Cannot request more than 100 stores'
-                ]);
-            }
-        } else {
-            throw ValidationException::withMessages([
-                'stores' => 'stores must be either "all" or an array of store numbers'
-            ]);
-        }
-
-        $cacheKey = 'multi_dashboard_' . md5(
-            (is_array($storesInput) ? implode(',', $storesInput) : 'all') .
-            $startDate->toDateString() .
-            $endDate->toDateString()
-        );
-        $ttl = $endDate->isPast() ? 86400 : 300;
-
-        $result = Cache::remember(
-            $cacheKey,
-            $ttl,
-            fn() =>
-                $this->buildMultiDashboard($storesInput, $startDate, $endDate)
-        );
-
-        return response()->json($result);
-    }
-
-    // ---------------------------------------------------------------------
-    // Multi-store dashboard builder (cached)
-    // ---------------------------------------------------------------------
-
-    private function buildMultiDashboard(mixed $storesInput, CarbonImmutable $start, CarbonImmutable $end): array
-    {
-        $stores = $this->resolveStores($storesInput, $start, $end);
-
-        if (empty($stores)) {
-            return [
-                'meta' => [
-                    'start_date' => $start->toDateString(),
-                    'end_date' => $end->toDateString(),
-                    'total_days' => (int) $start->diffInDays($end) + 1,
-                    'stores' => [],
-                    'store_count' => 0,
-                ],
-                'totals' => [],
-                'averages' => [],
-                'by_store' => [],
-                'by_date' => [],
-            ];
-        }
-
-        $rows = DailyStoreSummary::whereIn('franchise_store', $stores)
-            ->whereBetween('business_date', [$start->toDateString(), $end->toDateString()])
-            ->orderBy('business_date')
-            ->orderBy('franchise_store')
-            ->get();
-
-        $transfers = TransferInOut::whereBetween('date', [$start->toDateString(), $end->toDateString()])
-            ->where(function ($q) use ($stores) {
-                $q->whereIn('from_store_number', $stores)
-                    ->orWhereIn('to_store_number', $stores);
-            })
-            ->get();
-
-        $nonNegotiables = NonNegotiableReport::whereIn('store_number', $stores)
-            ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
-            ->get();
-
-        $goToCalls = GoToCall::whereIn('store_number', $stores)
-            ->whereBetween('datetime', [$start, $end])
-            ->with('participants')
-            ->get();
-
-        // One value per store per day: take the latest entry for that store/day
-        // (whichever user filled it out last), not a sum across every filler.
-        $laborEntries = EnteredKeyValue::whereIn('id', function ($q) use ($stores, $start, $end) {
-            $q->from('entered_key_values')
-                ->selectRaw('MAX(id)')
-                ->whereIn('store_id', $stores)
-                ->where('is_mistaken', false);
-            $this->applyLaborKeySegments($q, $start, $end);
-            $q->groupBy('store_id', 'entry_date');
-        })->get();
-
-        $grandTotals = $this->initializeMetricsBag();
-        $byStore = [];
-        $byDate = [];
-        $dayCount = (int) $start->diffInDays($end) + 1;
-
-        foreach ($rows as $row) {
-            $store = $row->franchise_store;
-            $date = $row->business_date->toDateString();
-
-            if (!isset($byStore[$store])) {
-                $byStore[$store] = [
-                    'totals' => $this->initializeMetricsBag(),
-                    'supplemental' => ['labor_total' => 0, 'transfers_in_cost' => 0, 'transfers_out_cost' => 0, 'non_negotiable_count' => 0, 'go_to_calls' => []],
-                    'by_date' => [],
-                ];
-            }
-
-            if (!isset($byDate[$date])) {
-                $byDate[$date] = [
-                    'totals' => $this->initializeMetricsBag(),
-                    'by_store' => [],
-                ];
-            }
-
-            $rowArray = $row->toArray();
-            $byStore[$store]['by_date'][$date] = $rowArray;
-            $byDate[$date]['by_store'][$store] = $rowArray;
-
-            $this->aggregateMetrics($grandTotals, $row);
-            $this->aggregateMetrics($byStore[$store]['totals'], $row);
-            $this->aggregateMetrics($byDate[$date]['totals'], $row);
-        }
-
-        foreach ($transfers as $transfer) {
-            $toStore = $transfer->to_store_number;
-            $fromStore = $transfer->from_store_number;
-            $cost = (float) ($transfer->total_cost ?? 0);
-
-            if (isset($byStore[$toStore])) {
-                $byStore[$toStore]['supplemental']['transfers_in_cost'] += $cost;
-            }
-            if (isset($byStore[$fromStore])) {
-                $byStore[$fromStore]['supplemental']['transfers_out_cost'] += $cost;
-            }
-            $grandTotals['transfers_in_cost'] += $cost;
-        }
-
-        foreach ($nonNegotiables as $nn) {
-            $store = $nn->store_number;
-            if (isset($byStore[$store])) {
-                $byStore[$store]['supplemental']['non_negotiable_count']++;
-            }
-            $grandTotals['non_negotiable_count']++;
-        }
-
-        foreach ($goToCalls as $call) {
-            $store = $call->store_number;
-            if (isset($byStore[$store])) {
-                $byStore[$store]['supplemental']['go_to_calls'][] = $call->toArray();
-            }
-            $grandTotals['go_to_calls_count']++;
-        }
-
-        foreach ($laborEntries as $entry) {
-            $store = $entry->store_id;
-            $amount = (float) ($entry->value_number ?? $entry->value_text ?? 0);
-            if (isset($byStore[$store])) {
-                $byStore[$store]['supplemental']['labor_total'] += $amount;
-            }
-            $grandTotals['labor_total'] += $amount;
-        }
-
-        $grandAverages = $this->computeAverages($grandTotals, count($stores), $dayCount);
-        $storeAverages = [];
-        foreach ($byStore as $store => $data) {
-            $storeAverages[$store] = $this->computeAverages($data['totals'], 1, $dayCount);
-        }
-
-        foreach ($byStore as $store => &$data) {
-            $data['averages'] = $storeAverages[$store];
-            unset($data);
-        }
-
-        foreach ($byDate as &$dayData) {
-            $dayData['totals'] = $this->deriveRatios($dayData['totals']);
-            unset($dayData);
-        }
-
-        return [
-            'meta' => [
-                'start_date' => $start->toDateString(),
-                'end_date' => $end->toDateString(),
-                'total_days' => $dayCount,
-                'stores' => $stores,
-                'store_count' => count($stores),
-            ],
-            'totals' => $this->deriveRatios($grandTotals),
-            'averages' => $grandAverages,
-            'by_store' => $byStore,
-            'by_date' => $byDate,
-        ];
-    }
-
-    private function resolveStores(mixed $input, CarbonImmutable $start, CarbonImmutable $end): array
-    {
-        if ($input === 'all') {
-            return DailyStoreSummary::whereBetween('business_date', [$start->toDateString(), $end->toDateString()])
-                ->distinct()
-                ->pluck('franchise_store')
-                ->all();
-        }
-
-        if (is_array($input)) {
-            $stores = array_filter(array_map('trim', $input), 'strlen');
-            if (count($stores) > 100) {
-                $stores = array_slice($stores, 0, 100);
-            }
-            return array_values($stores);
-        }
-
-        return [];
-    }
-
-    private function initializeMetricsBag(): array
-    {
-        return [
-            'gross_sales' => 0,
-            'royalty_obligation' => 0,
-            'net_sales' => 0,
-            'refund_amount' => 0,
-            'total_orders' => 0,
-            'completed_orders' => 0,
-            'cancelled_orders' => 0,
-            'modified_orders' => 0,
-            'refunded_orders' => 0,
-            'customer_count' => 0,
-            'phone_orders' => 0,
-            'phone_sales' => 0,
-            'website_orders' => 0,
-            'website_sales' => 0,
-            'mobile_orders' => 0,
-            'mobile_sales' => 0,
-            'call_center_orders' => 0,
-            'call_center_sales' => 0,
-            'drive_thru_orders' => 0,
-            'drive_thru_sales' => 0,
-            'doordash_orders' => 0,
-            'doordash_sales' => 0,
-            'ubereats_orders' => 0,
-            'ubereats_sales' => 0,
-            'grubhub_orders' => 0,
-            'grubhub_sales' => 0,
-            'delivery_orders' => 0,
-            'delivery_sales' => 0,
-            'carryout_orders' => 0,
-            'carryout_sales' => 0,
-            'pizza_delivery_quantity' => 0,
-            'pizza_delivery_sales' => 0,
-            'pizza_carryout_quantity' => 0,
-            'pizza_carryout_sales' => 0,
-            'hnr_delivery_quantity' => 0,
-            'hnr_delivery_sales' => 0,
-            'hnr_carryout_quantity' => 0,
-            'hnr_carryout_sales' => 0,
-            'bread_delivery_quantity' => 0,
-            'bread_delivery_sales' => 0,
-            'bread_carryout_quantity' => 0,
-            'bread_carryout_sales' => 0,
-            'wings_delivery_quantity' => 0,
-            'wings_delivery_sales' => 0,
-            'wings_carryout_quantity' => 0,
-            'wings_carryout_sales' => 0,
-            'beverages_delivery_quantity' => 0,
-            'beverages_delivery_sales' => 0,
-            'beverages_carryout_quantity' => 0,
-            'beverages_carryout_sales' => 0,
-            'other_foods_delivery_quantity' => 0,
-            'other_foods_delivery_sales' => 0,
-            'other_foods_carryout_quantity' => 0,
-            'other_foods_carryout_sales' => 0,
-            'side_items_delivery_quantity' => 0,
-            'side_items_delivery_sales' => 0,
-            'side_items_carryout_quantity' => 0,
-            'side_items_carryout_sales' => 0,
-            'sales_tax' => 0,
-            'delivery_fees' => 0,
-            'delivery_tips' => 0,
-            'store_tips' => 0,
-            'total_tips' => 0,
-            'cash_sales' => 0,
-            'over_short' => 0,
-            'portal_eligible_orders' => 0,
-            'portal_used_orders' => 0,
-            'portal_on_time_orders' => 0,
-            'digital_orders' => 0,
-            'digital_sales' => 0,
-            'hnr_transactions' => 0,
-            'hnr_broken_promises' => 0,
-            'labor_total' => 0,
-            'transfers_in_cost' => 0,
-            'transfers_out_cost' => 0,
-            'non_negotiable_count' => 0,
-            'go_to_calls_count' => 0,
-        ];
-    }
-
-    private function aggregateMetrics(array &$accumulator, DailyStoreSummary $row): void
-    {
-        $numeric_fields = [
-            'gross_sales',
-            'royalty_obligation',
-            'net_sales',
-            'refund_amount',
-            'total_orders',
-            'completed_orders',
-            'cancelled_orders',
-            'modified_orders',
-            'refunded_orders',
-            'customer_count',
-            'phone_orders',
-            'phone_sales',
-            'website_orders',
-            'website_sales',
-            'mobile_orders',
-            'mobile_sales',
-            'call_center_orders',
-            'call_center_sales',
-            'drive_thru_orders',
-            'drive_thru_sales',
-            'doordash_orders',
-            'doordash_sales',
-            'ubereats_orders',
-            'ubereats_sales',
-            'grubhub_orders',
-            'grubhub_sales',
-            'delivery_orders',
-            'delivery_sales',
-            'carryout_orders',
-            'carryout_sales',
-            'pizza_delivery_quantity',
-            'pizza_delivery_sales',
-            'pizza_carryout_quantity',
-            'pizza_carryout_sales',
-            'hnr_delivery_quantity',
-            'hnr_delivery_sales',
-            'hnr_carryout_quantity',
-            'hnr_carryout_sales',
-            'bread_delivery_quantity',
-            'bread_delivery_sales',
-            'bread_carryout_quantity',
-            'bread_carryout_sales',
-            'wings_delivery_quantity',
-            'wings_delivery_sales',
-            'wings_carryout_quantity',
-            'wings_carryout_sales',
-            'beverages_delivery_quantity',
-            'beverages_delivery_sales',
-            'beverages_carryout_quantity',
-            'beverages_carryout_sales',
-            'other_foods_delivery_quantity',
-            'other_foods_delivery_sales',
-            'other_foods_carryout_quantity',
-            'other_foods_carryout_sales',
-            'side_items_delivery_quantity',
-            'side_items_delivery_sales',
-            'side_items_carryout_quantity',
-            'side_items_carryout_sales',
-            'sales_tax',
-            'delivery_fees',
-            'delivery_tips',
-            'store_tips',
-            'total_tips',
-            'cash_sales',
-            'over_short',
-            'portal_eligible_orders',
-            'portal_used_orders',
-            'portal_on_time_orders',
-            'digital_orders',
-            'digital_sales',
-            'hnr_transactions',
-            'hnr_broken_promises',
-        ];
-
-        foreach ($numeric_fields as $field) {
-            $value = (float) ($row->{$field} ?? 0);
-            $accumulator[$field] += $value;
-        }
-    }
-
-    private function computeAverages(array $totals, int $storeCount, int $dayCount): array
-    {
-        $totalDays = max(1, $storeCount * $dayCount);
-
-        return [
-            'gross_sales_per_store_per_day' => $totals['gross_sales'] / $totalDays,
-            'royalty_obligation_per_store_per_day' => $totals['royalty_obligation'] / $totalDays,
-            'net_sales_per_store_per_day' => $totals['net_sales'] / $totalDays,
-            'orders_per_store_per_day' => $totals['total_orders'] / $totalDays,
-            'customer_count_per_store_per_day' => $totals['customer_count'] / $totalDays,
-            'avg_order_value' => $totals['total_orders'] > 0 ? $totals['royalty_obligation'] / $totals['total_orders'] : 0,
-            'portal_usage_rate' => $totals['portal_eligible_orders'] > 0 ? ($totals['portal_used_orders'] / $totals['portal_eligible_orders']) * 100 : 0,
-            'portal_on_time_rate' => $totals['portal_used_orders'] > 0 ? ($totals['portal_on_time_orders'] / $totals['portal_used_orders']) * 100 : 0,
-            'digital_penetration' => $totals['gross_sales'] > 0 ? ($totals['digital_sales'] / $totals['gross_sales']) * 100 : 0,
-            'delivery_rate' => $totals['total_orders'] > 0 ? ($totals['delivery_orders'] / $totals['total_orders']) * 100 : 0,
-        ];
-    }
-
-    private function deriveRatios(array $totals): array
-    {
-        $totals['avg_order_value'] = $totals['total_orders'] > 0 ? $totals['royalty_obligation'] / $totals['total_orders'] : 0;
-        $totals['portal_usage_rate'] = $totals['portal_eligible_orders'] > 0 ? ($totals['portal_used_orders'] / $totals['portal_eligible_orders']) * 100 : 0;
-        $totals['portal_on_time_rate'] = $totals['portal_used_orders'] > 0 ? ($totals['portal_on_time_orders'] / $totals['portal_used_orders']) * 100 : 0;
-        $totals['digital_penetration'] = $totals['gross_sales'] > 0 ? ($totals['digital_sales'] / $totals['gross_sales']) * 100 : 0;
-        $totals['delivery_rate'] = $totals['total_orders'] > 0 ? ($totals['delivery_orders'] / $totals['total_orders']) * 100 : 0;
-
-        return $totals;
+        return DailyStoreSummary::whereBetween('business_date', [$start->toDateString(), $end->toDateString()])
+            ->distinct()
+            ->pluck('franchise_store')
+            ->all();
     }
 
     // ---------------------------------------------------------------------
     // Core builder (cached)
     // ---------------------------------------------------------------------
+
+    /**
+     * Total tips for the DSPR: total tips less the delivery-related tips (half of
+     * them for DSPR_HALF_DELIVERY_TIPS_STORES, all of them for every other store).
+     */
+    private function dsprTotalTips(string $store, CarbonImmutable $start, CarbonImmutable $end): float
+    {
+        $totalTips = $this->summaryQuery->getTotalTips($store, $start->toMutable(), $end->toMutable());
+        $deliveryTips = $this->summaryQuery->getDeliveryTips($store, $start->toMutable(), $end->toMutable());
+
+        $share = in_array($store, self::DSPR_HALF_DELIVERY_TIPS_STORES, true) ? 0.5 : 1.0;
+
+        return round($totalTips - ($deliveryTips * $share), 2);
+    }
 
     private function buildReport(string $store, string $date): array
     {
@@ -2584,11 +2236,7 @@ class ReportsController extends Controller
         $weekToDateDeposit = $this->totalDepositForRange($store, $weekToDateStart, $weekToDateEnd);
         $weekToDateWasteAlta = $this->altaInventoryWasteForRange($store, $weekToDateStart, $weekToDateEnd);
         $weekToDateWasteNormal = $this->normalWasteForRange($store, $weekToDateStart, $weekToDateEnd);
-        $weekToDateTips = $this->summaryQuery->getTotalTips(
-            $store,
-            $weekToDateStart->toMutable(),
-            $weekToDateEnd->toMutable()
-        );
+        $weekToDateTips = $this->dsprTotalTips($store, $weekToDateStart, $weekToDateEnd);
 
         $thisWeekByDay = $this->salesByDay($store, $weekStart, $weekEnd);
         $previousWeekByDay = $this->salesByDay($store, $prevWeekStart, $prevWeekEnd);
@@ -2789,7 +2437,7 @@ class ReportsController extends Controller
                     'normal' => $this->averageValue($weekToDateWasteNormal, $weekToDateDayCount),
                 ],
 
-                'total_tips' => $this->summaryQuery->getTotalTips($store, $day->toMutable(), $day->toMutable()),
+                'total_tips' => $this->dsprTotalTips($store, $day, $day),
                 'total_tips_week_to_date' => $weekToDateTips,
                 'total_tips_week_to_date_avg' => $this->averageValue($weekToDateTips, $weekToDateDayCount),
 
@@ -3760,7 +3408,7 @@ class ReportsController extends Controller
         ];
     }
 
-    private function hnrTotals(array $totals): array
+    private function hnrTotals(array $totals, int $decimals = 2): array
     {
         $transactions = (int) ($totals['hnr_transactions'] ?? 0);
         $broken = (int) ($totals['hnr_broken_promises'] ?? 0);
@@ -3771,7 +3419,7 @@ class ReportsController extends Controller
             'hnr_broken_promises' => $broken,
             'hnr_promise_met' => $promiseMet,
             'hnr_promise_met_percent' => $transactions > 0
-                ? round(($promiseMet / $transactions) * 100, 2)
+                ? round(($promiseMet / $transactions) * 100, $decimals)
                 : 0.0,
         ];
     }
@@ -4242,13 +3890,13 @@ class ReportsController extends Controller
         return $out;
     }
 
-    private function percentOfSales(float $value, float $sales): float
+    private function percentOfSales(float $value, float $sales, int $decimals = 2): float
     {
         if ($sales <= 0) {
             return 0.0;
         }
 
-        return round(($value / $sales) * 100, 2);
+        return round(($value / $sales) * 100, $decimals);
     }
 
     private function averageWeekToDateTotals(array $totals, int $days): array
@@ -4355,18 +4003,67 @@ class ReportsController extends Controller
     ): array {
         $totals = $this->totalSalesByChannelForRange($store, $start, $end);
         $split = $this->websiteAndMobileSplitForRange($store, $start, $end);
+        $counts = $this->customerCountsForRange($store, $start, $end);
 
         return [
+            'customer_count' => $counts['total'],
             'royalty_obligation' => $totals['royalty_obligation'],
             'phone_sales' => $totals['phone_sales'],
+            'phone_customer_count' => $counts['phone'],
             'call_center_sales' => $totals['call_center_sales'],
+            'call_center_customer_count' => $counts['call_center'],
             'drive_thru_sales' => $totals['drive_thru_sales'],
+            'drive_thru_customer_count' => $counts['drive_thru'],
             'website_sales' => $split['website_sales'],
+            'website_customer_count' => $split['website_customer_count'],
             'mobile_sales' => $split['mobile_sales'],
+            'mobile_customer_count' => $split['mobile_customer_count'],
             'doordash_sales' => $totals['doordash_sales'],
+            'doordash_customer_count' => $counts['doordash'],
             'ubereats_sales' => $totals['ubereats_sales'],
+            'ubereats_customer_count' => $counts['ubereats'],
             'grubhub_sales' => $totals['grubhub_sales'],
+            'grubhub_customer_count' => $counts['grubhub'],
         ];
+    }
+
+    /**
+     * Customers for the channels without an in-store/delivery split, plus every
+     * customer in the range as `total`. Same order_placed_method buckets as the
+     * hourly summary's per-channel sales (the summary stores no customer counts
+     * per channel, so this reads detail_orders).
+     */
+    private function customerCountsForRange(
+        string $store,
+        CarbonImmutable $start,
+        CarbonImmutable $end
+    ): array {
+        $key = "customerCountsForRange:{$store}:{$start->toDateString()}:{$end->toDateString()}";
+
+        return $this->remember($key, function () use ($store, $start, $end): array {
+            $row = $this->detailOrdersSource($start, $end)
+                ->where('franchise_store', $store)
+                ->selectRaw("
+                    COALESCE(SUM(customer_count), 0) as total,
+                    COALESCE(SUM(CASE WHEN order_placed_method = 'Phone' THEN customer_count END), 0) as phone,
+                    COALESCE(SUM(CASE WHEN order_placed_method IN ('SoundHoundAgent', 'CallCenterAgent') THEN customer_count END), 0) as call_center,
+                    COALESCE(SUM(CASE WHEN order_placed_method = 'Drive Thru' THEN customer_count END), 0) as drive_thru,
+                    COALESCE(SUM(CASE WHEN order_placed_method = 'DoorDash' THEN customer_count END), 0) as doordash,
+                    COALESCE(SUM(CASE WHEN order_placed_method = 'UberEats' THEN customer_count END), 0) as ubereats,
+                    COALESCE(SUM(CASE WHEN order_placed_method = 'Grubhub' THEN customer_count END), 0) as grubhub
+                ")
+                ->first();
+
+            return [
+                'total' => (int) ($row->total ?? 0),
+                'phone' => (int) ($row->phone ?? 0),
+                'call_center' => (int) ($row->call_center ?? 0),
+                'drive_thru' => (int) ($row->drive_thru ?? 0),
+                'doordash' => (int) ($row->doordash ?? 0),
+                'ubereats' => (int) ($row->ubereats ?? 0),
+                'grubhub' => (int) ($row->grubhub ?? 0),
+            ];
+        });
     }
 
     private function websiteAndMobileSplitForRange(
@@ -4391,7 +4088,11 @@ class ReportsController extends Controller
                 COALESCE(SUM(CASE WHEN order_placed_method = 'Website' AND order_fulfilled_method IN ('Register','Drive-Thru','In Store Only') THEN royalty_obligation ELSE 0 END), 0) as website_in_store,
                 COALESCE(SUM(CASE WHEN order_placed_method = 'Website' AND order_fulfilled_method = 'Delivery' THEN royalty_obligation ELSE 0 END), 0) as website_delivery,
                 COALESCE(SUM(CASE WHEN order_placed_method = 'Mobile'  AND order_fulfilled_method IN ('Register','Drive-Thru','In Store Only') THEN royalty_obligation ELSE 0 END), 0) as mobile_in_store,
-                COALESCE(SUM(CASE WHEN order_placed_method = 'Mobile'  AND order_fulfilled_method = 'Delivery' THEN royalty_obligation ELSE 0 END), 0) as mobile_delivery
+                COALESCE(SUM(CASE WHEN order_placed_method = 'Mobile'  AND order_fulfilled_method = 'Delivery' THEN royalty_obligation ELSE 0 END), 0) as mobile_delivery,
+                COALESCE(SUM(CASE WHEN order_placed_method = 'Website' AND order_fulfilled_method IN ('Register','Drive-Thru','In Store Only') THEN customer_count ELSE 0 END), 0) as website_in_store_customers,
+                COALESCE(SUM(CASE WHEN order_placed_method = 'Website' AND order_fulfilled_method = 'Delivery' THEN customer_count ELSE 0 END), 0) as website_delivery_customers,
+                COALESCE(SUM(CASE WHEN order_placed_method = 'Mobile'  AND order_fulfilled_method IN ('Register','Drive-Thru','In Store Only') THEN customer_count ELSE 0 END), 0) as mobile_in_store_customers,
+                COALESCE(SUM(CASE WHEN order_placed_method = 'Mobile'  AND order_fulfilled_method = 'Delivery' THEN customer_count ELSE 0 END), 0) as mobile_delivery_customers
             ")
             ->first();
 
@@ -4400,16 +4101,31 @@ class ReportsController extends Controller
         $mobIn = round((float) ($row->mobile_in_store ?? 0), 2);
         $mobDel = round((float) ($row->mobile_delivery ?? 0), 2);
 
+        $webInCustomers = (int) ($row->website_in_store_customers ?? 0);
+        $webDelCustomers = (int) ($row->website_delivery_customers ?? 0);
+        $mobInCustomers = (int) ($row->mobile_in_store_customers ?? 0);
+        $mobDelCustomers = (int) ($row->mobile_delivery_customers ?? 0);
+
         return [
             'website_sales' => [
                 'in_store' => $webIn,
                 'delivery' => $webDel,
                 'total' => round($webIn + $webDel, 2),
             ],
+            'website_customer_count' => [
+                'in_store' => $webInCustomers,
+                'delivery' => $webDelCustomers,
+                'total' => $webInCustomers + $webDelCustomers,
+            ],
             'mobile_sales' => [
                 'in_store' => $mobIn,
                 'delivery' => $mobDel,
                 'total' => round($mobIn + $mobDel, 2),
+            ],
+            'mobile_customer_count' => [
+                'in_store' => $mobInCustomers,
+                'delivery' => $mobDelCustomers,
+                'total' => $mobInCustomers + $mobDelCustomers,
             ],
         ];
     }

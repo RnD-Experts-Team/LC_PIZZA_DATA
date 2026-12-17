@@ -2,6 +2,9 @@
 
 namespace App\Services\Import\Processors;
 
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
 class DetailOrdersProcessor extends BaseTableProcessor
 {
     protected function getTableName(): string
@@ -9,9 +12,14 @@ class DetailOrdersProcessor extends BaseTableProcessor
         return 'detail_orders';
     }
 
+    /**
+     * A source file holds the complete orders of every store-day it contains, so each of those
+     * store-days is replaced. Upserting alone kept an order the source later moved to another
+     * business date under its old date too (counted on both days).
+     */
     protected function getImportStrategy(): string
     {
-        return self::STRATEGY_UPSERT;
+        return self::STRATEGY_REPLACE;
     }
 
     protected function getUniqueKeys(): array
@@ -131,5 +139,62 @@ class DetailOrdersProcessor extends BaseTableProcessor
         }
 
         return $row;
+    }
+
+    /**
+     * Replace per (franchise_store, business_date): clear the store-day once per processor
+     * instance (see BaseTableProcessor::deletePartitionOnce(), so a manual upload streamed in
+     * chunks keeps its earlier chunks), then upsert the file's rows. Upsert rather than insert
+     * so an order listed twice in one file keeps its last copy instead of failing the import.
+     */
+    protected function executeImport(
+        array $data,
+        string $business_date, // not relied on here; rows carry their own business_date
+        string $tableName,
+        string $connection,
+        string $strategy
+    ): int {
+        $byPartition = [];
+        foreach ($data as $r) {
+            $store = (string) ($r['franchise_store'] ?? '');
+            $date = (string) ($r['business_date'] ?? '');
+
+            if ($store === '' || $date === '') {
+                Log::warning('DetailOrders row missing partition keys; skipping', [
+                    'table' => $tableName,
+                    'franchise_store' => $r['franchise_store'] ?? null,
+                    'business_date' => $r['business_date'] ?? null,
+                ]);
+                continue;
+            }
+
+            $byPartition[$store . '|' . $date][] = $r;
+        }
+
+        $chunkSize = $this->getChunkSize();
+        $uniqueKeys = $this->getUniqueKeys();
+        $totalImported = 0;
+
+        foreach ($byPartition as $partitionRows) {
+            $store = $partitionRows[0]['franchise_store'];
+            $date = $partitionRows[0]['business_date'];
+
+            $totalImported += DB::connection($connection)->transaction(function () use (
+                $connection, $tableName, $store, $date, $partitionRows, $chunkSize, $uniqueKeys
+            ): int {
+                $this->deletePartitionOnce($connection, $tableName, $store, $date);
+
+                $written = 0;
+                foreach (array_chunk($partitionRows, $chunkSize) as $batch) {
+                    DB::connection($connection)->table($tableName)
+                        ->upsert($batch, $uniqueKeys, array_keys($batch[0]));
+                    $written += count($batch);
+                }
+
+                return $written;
+            });
+        }
+
+        return $totalImported;
     }
 }

@@ -84,6 +84,17 @@ class SchedulingInsightsMathTest extends TestCase
         ];
     }
 
+    /** @return list<string> every date from $from to $to, inclusive */
+    private function dateRange(string $from, string $to): array
+    {
+        $dates = [];
+        for ($d = CarbonImmutable::parse($from); $d->lte(CarbonImmutable::parse($to)); $d = $d->addDay()) {
+            $dates[] = $d->toDateString();
+        }
+
+        return $dates;
+    }
+
     private function tuesday(array $insights): array
     {
         foreach ($insights['weekdays'] as $w) {
@@ -105,8 +116,7 @@ class SchedulingInsightsMathTest extends TestCase
 
         $r = (new SchedulingInsightsService())->buildFromRows(
             '03795-00001',
-            CarbonImmutable::parse('2026-09-01'),
-            CarbonImmutable::parse('2026-09-28'),
+            $this->dateRange('2026-09-01', '2026-09-28'),
             $rows
         );
 
@@ -127,8 +137,7 @@ class SchedulingInsightsMathTest extends TestCase
 
         $r = (new SchedulingInsightsService())->buildFromRows(
             '03795-00001',
-            CarbonImmutable::parse('2026-09-01'),
-            CarbonImmutable::parse('2026-09-28'),
+            $this->dateRange('2026-09-01', '2026-09-28'),
             $rows
         );
 
@@ -149,8 +158,7 @@ class SchedulingInsightsMathTest extends TestCase
 
         $r = (new SchedulingInsightsService())->buildFromRows(
             '03795-00001',
-            CarbonImmutable::parse('2026-09-01'),
-            CarbonImmutable::parse('2026-09-28'),
+            $this->dateRange('2026-09-01', '2026-09-28'),
             $rows
         );
 
@@ -165,5 +173,39 @@ class SchedulingInsightsMathTest extends TestCase
         // is not listed a second time.
         $hourly = array_filter($r['anomalies'], fn ($a) => $a['metric'] === 'sales');
         $this->assertCount(0, $hourly);
+    }
+
+    public function test_only_the_given_dates_count_and_the_gap_between_two_weeks_is_ignored(): void
+    {
+        // Two Tuesdays far apart (a week last year) plus a busy Tuesday in the gap.
+        $rows = [
+            $this->row('2025-09-02', 18, 400),
+            $this->row('2026-09-01', 18, 600),
+            $this->row('2026-09-08', 18, 9000),
+        ];
+        $dates = array_merge($this->dateRange('2026-09-01', '2026-09-07'), $this->dateRange('2025-09-02', '2025-09-08'), ['2025-09-02']);
+
+        $r = (new SchedulingInsightsService())->buildFromRows('03795-00001', $dates, $rows);
+
+        $tue = $this->tuesday($r);
+        $this->assertSame(['2025-09-02', '2026-09-01'], $tue['dates']);
+        $this->assertSame(2, $tue['days_sampled']);
+        $this->assertSame([], $tue['skipped_dates']);
+        $this->assertSame(500.0, $tue['hours'][0]['sales']['avg']);
+        $this->assertSame('2025-09-02', $r['filtering']['start_date']);
+        $this->assertSame('2026-09-07', $r['filtering']['end_date']);
+        $this->assertSame(['2025-09-02', '2026-09-01'], array_column($r['daily_totals'], 'date'));
+    }
+
+    public function test_a_single_week_works(): void
+    {
+        $rows = [$this->row('2026-09-01', 18, 400), $this->row('2026-09-08', 18, 700)];
+
+        $r = (new SchedulingInsightsService())->buildFromRows('03795-00001', $this->dateRange('2026-09-01', '2026-09-07'), $rows);
+
+        $tue = $this->tuesday($r);
+        $this->assertSame(['2026-09-01'], $tue['dates']);
+        $this->assertSame(400.0, $tue['hours'][0]['sales']['avg']);
+        $this->assertSame('2026-09-07', $r['filtering']['end_date']);
     }
 }
