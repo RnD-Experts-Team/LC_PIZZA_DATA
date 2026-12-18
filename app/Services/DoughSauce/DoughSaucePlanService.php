@@ -59,20 +59,21 @@ class DoughSaucePlanService
     private const CONSUMING_ACCOUNTS = ['Pizza', 'HNR', 'Bread'];
 
     /**
-     * The first-shift Debrief questions "how many do you have now", per ingredient:
-     * ingredient key => entered_keys.id.
-     *
-     * The ids are the server's own — the keys are created there first, then
-     * filled in here. If a key is deleted and recreated it gets a new id and this
-     * must change with it; until then the ingredient returns null. Never guess
-     * one: an id that belongs to another question would return that question's
-     * answer as dough.
+     * Before the A14 tasks: the retired Perfect Day task "Dough and sauce counts" (template
+     * `dough-and-sauce-counts`), one step per ingredient whose slug is the ingredient key
+     * (old keys 36, 35 and 34). Still read for the days it holds.
      */
-    private const MORNING_KEYS = [
-        'dough_18oz' => 36, // How many 18 OZ dough balls do you have now?
-        'dough_10oz' => 35, // How many 10 OZ dough balls do you have now?
-        'sauce'      => 34, // How many sauce containers do you have now?
-    ];
+    private const MORNING_TEMPLATE = 'dough-and-sauce-counts';
+
+    private const MORNING_STEPS = ['dough_18oz', 'dough_10oz', 'sauce'];
+
+    /**
+     * Now: the "On hand (usable)" column of the item list "Is there enough dough and sauce for today?"
+     * in the "Dough and sauce checklist" task, one row per ingredient (ref_key = ingredient key).
+     */
+    private const CHECKLIST_TEMPLATE = 'ds-daily-checklist';
+
+    private const CHECKLIST_STEP = 'dough_sauce_on_hand';
 
     /**
      * @return array<string, mixed>
@@ -147,6 +148,21 @@ class DoughSaucePlanService
     }
 
     /**
+     * What the store is expected to use on $date, per ingredient key (balls / containers): what it sold
+     * on the same weekday a week before, through the recipes. null for an ingredient when that day has
+     * not been aggregated: a missing projection, never 0. The Perfect Day dough & sauce tasks compare
+     * their counts with it.
+     *
+     * @return array<string, float|null>
+     */
+    public function projectedUsage(string $store, CarbonInterface $date): array
+    {
+        $plan = $this->dailyPlan($store, Carbon::parse($date->toDateString())->subWeek());
+
+        return collect($plan['ingredients'])->mapWithKeys(fn (array $row) => [$row['key'] => $row['base']])->all();
+    }
+
+    /**
      * The first-shift count for every store x date, exactly as entered.
      *
      * One query for the whole request — the batch plan calls this too, once.
@@ -163,32 +179,58 @@ class DoughSaucePlanService
 
         foreach ($stores as $store) {
             foreach ($dates as $date) {
-                $out[$store][$date] = array_fill_keys(array_keys(self::MORNING_KEYS), null);
+                $out[$store][$date] = array_fill_keys(self::MORNING_STEPS, null);
             }
         }
 
-        $keys = array_flip(array_filter(self::MORNING_KEYS));
-
-        if (! $keys || ! $stores || ! $dates) {
+        if (! $stores || ! $dates) {
             return $out;
         }
 
-        // Query builder, not EnteredKeyValue: the model eager-loads attachments.
-        $rows = DB::table('entered_key_values')
-            ->whereIn('key_id', array_keys($keys))
-            ->whereIn('store_id', $stores)
-            ->whereIn('entry_date', $dates)
-            ->where('is_mistaken', false)
-            ->orderBy('id')
-            ->get(['key_id', 'store_id', 'entry_date', 'value_number']);
+        // Current answers only; with several managers' tasks on one day the newest result wins.
+        $rows = DB::table('task_step_results as r')
+            ->join('task_instances as i', 'i.id', '=', 'r.instance_id')
+            ->join('task_steps as s', 's.id', '=', 'r.step_id')
+            ->join('task_templates as t', 't.id', '=', 's.template_id')
+            ->where('t.slug', self::MORNING_TEMPLATE)
+            ->whereIn('s.slug', self::MORNING_STEPS)
+            ->whereIn('i.store_id', $stores)
+            ->whereIn('i.business_date', $dates)
+            ->where('r.is_mistaken', false)
+            ->orderBy('r.id')
+            ->get(['s.slug as step', 'i.store_id', 'i.business_date', 'r.value_number']);
 
         foreach ($rows as $row) {
             $store = (string) $row->store_id;
-            $date  = Carbon::parse($row->entry_date)->toDateString();
+            $date  = Carbon::parse($row->business_date)->toDateString();
 
             if (isset($out[$store][$date])) {
-                $out[$store][$date][$keys[(int) $row->key_id]] =
+                $out[$store][$date][$row->step] =
                     $row->value_number === null ? null : (float) $row->value_number;
+            }
+        }
+
+        // The checklist's on-hand counts, where there are any, win over the old task's.
+        $counted = DB::table('task_result_items as ri')
+            ->join('task_step_results as r', 'r.id', '=', 'ri.result_id')
+            ->join('task_instances as i', 'i.id', '=', 'r.instance_id')
+            ->join('task_steps as s', 's.id', '=', 'r.step_id')
+            ->join('task_templates as t', 't.id', '=', 's.template_id')
+            ->where('t.slug', self::CHECKLIST_TEMPLATE)
+            ->where('s.slug', self::CHECKLIST_STEP)
+            ->whereIn('ri.ref_key', self::MORNING_STEPS)
+            ->whereIn('i.store_id', $stores)
+            ->whereIn('i.business_date', $dates)
+            ->where('r.is_mistaken', false)
+            ->orderBy('r.id')
+            ->get(['ri.ref_key', 'i.store_id', 'i.business_date', 'ri.value']);
+
+        foreach ($counted as $row) {
+            $store = (string) $row->store_id;
+            $date  = Carbon::parse($row->business_date)->toDateString();
+
+            if (isset($out[$store][$date]) && $row->value !== null) {
+                $out[$store][$date][$row->ref_key] = (float) $row->value;
             }
         }
 

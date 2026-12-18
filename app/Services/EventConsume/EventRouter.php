@@ -25,6 +25,10 @@ class EventRouter
             "{$authPrefix}.user.updated" => \App\Services\EventConsume\Handlers\UserUpdatedHandler::class,
             "{$authPrefix}.user.deleted" => \App\Services\EventConsume\Handlers\UserDeletedHandler::class,
 
+            // STORES => replica of pizzasys stores (hours, timezone)
+            "{$authPrefix}.store.created" => \App\Services\EventConsume\Handlers\StoreCreatedHandler::class,
+            "{$authPrefix}.store.updated" => \App\Services\EventConsume\Handlers\StoreUpdatedHandler::class,
+
             // ASSIGNMENTS => replicate qa_auditor into user_store_roles
             "{$authPrefix}.assignment.user_role_store.assigned" => \App\Services\EventConsume\Handlers\UserStoreRoleAssignedHandler::class,
             "{$authPrefix}.assignment.user_role_store.removed" => \App\Services\EventConsume\Handlers\UserStoreRoleRemovedHandler::class,

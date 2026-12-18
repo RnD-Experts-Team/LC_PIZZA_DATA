@@ -22,7 +22,7 @@ use App\Reports\Datasets\HnrPlusDataset;
 use App\Reports\Datasets\HourlyItemsDataset;
 use App\Reports\Datasets\HourlySalesDataset;
 use App\Reports\Datasets\InventoryOrdersDataset;
-use App\Reports\Datasets\KeyValuesDataset;
+use App\Reports\Datasets\TaskResultsDataset;
 use App\Reports\Datasets\NonNegotiablesDataset;
 use App\Reports\Datasets\OrderLinesDataset;
 use App\Reports\Datasets\OrdersDataset;
@@ -44,7 +44,7 @@ final class ReportDatasets
     public const DATASETS = [
         DailySalesDataset::class,
         EmployeeDebriefsDataset::class,
-        KeyValuesDataset::class,
+        TaskResultsDataset::class,
         DailyItemsDataset::class,
         HourlySalesDataset::class,
         HourlyItemsDataset::class,

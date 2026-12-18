@@ -13,12 +13,14 @@ class Employee extends Model
         'middle_name',
         'last_name',
         'store_id',
-        'active'
+        'active',
+        'birth_date',
     ];
 
     protected $casts = [
         'id' => 'integer',
-        'active' => 'boolean'
+        'active' => 'boolean',
+        'birth_date' => 'date',
     ];
 
     public function debriefs(): HasMany

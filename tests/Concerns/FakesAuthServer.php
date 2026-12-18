@@ -19,6 +19,9 @@ trait FakesAuthServer
 
     protected bool $tokenAuthorized = true;
 
+    /** The GLOBAL permissions pizzasys reports for the token (what `review all tasks` is read from). @var array<int, string> */
+    protected array $tokenPermissions = [];
+
     /**
      * Registered ONCE per test. Http::fake() MERGES stubs and the first match
      * wins, so re-faking mid-test would silently keep the original response —
@@ -52,7 +55,7 @@ trait FakesAuthServer
                     'email' => $this->authUser->email,
                 ],
                 'roles' => [],
-                'permissions' => [],
+                'permissions' => $this->tokenPermissions,
                 'ext' => ['authorized' => $this->tokenAuthorized],
             ]),
         ]);
