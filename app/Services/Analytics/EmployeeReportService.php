@@ -5,20 +5,24 @@ declare(strict_types=1);
 namespace App\Services\Analytics;
 
 use App\Models\Employee;
-use App\Models\EmployeeDebrief;
-use App\Models\EmployeeDebriefType;
+use App\Models\PerfectDay\TaskInstance;
+use App\Models\PerfectDay\TaskReportType;
+use App\Models\PerfectDay\TaskStepResult;
+use App\Models\PerfectDay\TaskTemplate;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Str;
 
 /**
  * Store-scoped employee report for the business week containing a given
  * date, plus trailing-week debrief trend.
  *
  * LC Pizza's local database only holds an employee roster snapshot
- * (name/active/store, synced from the HR system) and employee debrief
- * notes — no pay/hours/status-history data lives here — so unlike a full
- * labor report, everything below is built from the roster + debriefs.
+ * (name/active/store, synced from the HR system) and the Perfect Day
+ * "Employee note" reports (the former debriefs) — no pay/hours/status-history
+ * data lives here — so unlike a full labor report, everything below is built
+ * from the roster + those notes. The JSON keeps the old "debrief" names.
  */
 class EmployeeReportService
 {
@@ -30,6 +34,8 @@ class EmployeeReportService
 
     private const UNTYPED_LABEL = 'Untyped (no type specified)';
 
+    private const NOTE_TEMPLATE_SLUG = 'report-employee-note';
+
     public function getEmployeeReport(string $storeId, string $date, ?int $trendWeeks = null): array
     {
         $day = CarbonImmutable::parse($date)->startOfDay();
@@ -37,12 +43,17 @@ class EmployeeReportService
 
         $trendWeeks = max(1, min(self::MAX_TREND_WEEKS, $trendWeeks ?? self::DEFAULT_TREND_WEEKS));
 
-        $types = EmployeeDebriefType::query()->orderBy('label')->get(['id', 'slug', 'label']);
+        $templateId = $this->noteTemplateId();
+        $types = $this->loadTypes($templateId);
+
+        // One load covers the week and the whole trailing trend.
+        $trendStart = $this->isoBusinessWeek($day->subWeeks($trendWeeks - 1))[0];
+        $notes = $this->loadNotes($templateId, [$storeId], $trendStart, $weekEnd);
 
         $headcount = $this->buildHeadcount($storeId);
-        $weekDebriefs = $this->loadDebriefs($storeId, $weekStart, $weekEnd);
+        $weekDebriefs = $this->inRange($notes, $weekStart, $weekEnd);
         $debriefs = $this->buildDebriefSummary($weekDebriefs, $types);
-        $trend = $this->buildTrend($storeId, $day, $trendWeeks, $types);
+        $trend = $this->buildTrend($notes, $day, $trendWeeks, $types);
         $employees = $this->buildRoster($storeId, $weekDebriefs, $types);
         $summary = $this->buildSummary($headcount, $debriefs, $trend);
 
@@ -53,7 +64,7 @@ class EmployeeReportService
             'week_end' => $weekEnd->toDateString(),
             'summary' => $summary,
             'headcount' => $headcount,
-            'debrief_types' => $types->map(fn (EmployeeDebriefType $t) => $t->only(['id', 'slug', 'label']))->values()->all(),
+            'debrief_types' => $types->all(),
             'debriefs' => $debriefs,
             'trend' => $trend,
             'employees' => $employees,
@@ -68,15 +79,9 @@ class EmployeeReportService
      */
     public function getMultiStoreReport(array $stores, CarbonImmutable $start, CarbonImmutable $end): array
     {
-        $types = EmployeeDebriefType::query()->orderBy('label')->get(['id', 'slug', 'label']);
-
-        $debriefs = EmployeeDebrief::query()
-            ->whereIn('store_id', $stores)
-            ->whereBetween('date', [$start->toDateString(), $end->toDateString()])
-            ->with(['employee', 'author', 'type'])
-            ->orderByDesc('date')
-            ->orderByDesc('id')
-            ->get();
+        $templateId = $this->noteTemplateId();
+        $types = $this->loadTypes($templateId);
+        $debriefs = $this->loadNotes($templateId, $stores, $start, $end);
 
         $roster = Employee::query()
             ->whereIn('store_id', $stores)
@@ -87,7 +92,7 @@ class EmployeeReportService
 
         $weeks = [];
         for ($w = $start->startOfWeek(CarbonInterface::TUESDAY); $w->lte($end); $w = $w->addWeek()) {
-            $weekDebriefs = $debriefs->filter(fn (EmployeeDebrief $d) => $d->date->betweenIncluded($w, $w->addDays(6)));
+            $weekDebriefs = $debriefs->filter(fn (object $d) => $d->date->betweenIncluded($w, $w->addDays(6)));
             $weeks[] = [
                 'week_start' => $w->toDateString(),
                 'week_end' => $w->addDays(6)->toDateString(),
@@ -102,7 +107,7 @@ class EmployeeReportService
         $topType = collect($summary['by_type'])->firstWhere('count', '>', 0);
 
         return [
-            'debrief_types' => $types->map(fn (EmployeeDebriefType $t) => $t->only(['id', 'slug', 'label']))->values()->all(),
+            'debrief_types' => $types->all(),
             'summary' => [
                 'active_employees' => $roster->whereIn('store_id', $stores)->where('active', true)->count(),
                 'inactive_employees' => $roster->whereIn('store_id', $stores)->where('active', false)->count(),
@@ -156,15 +161,83 @@ class EmployeeReportService
     // Debriefs — this week
     // -------------------------------------------------------------------------
 
-    private function loadDebriefs(string $storeId, CarbonImmutable $weekStart, CarbonImmutable $weekEnd): Collection
+    private function noteTemplateId(): ?int
     {
-        return EmployeeDebrief::query()
-            ->where('store_id', $storeId)
-            ->whereBetween('date', [$weekStart->toDateString(), $weekEnd->toDateString()])
-            ->with(['employee', 'author', 'type'])
-            ->orderByDesc('date')
+        return TaskTemplate::query()->withTrashed()->where('slug', self::NOTE_TEMPLATE_SLUG)->value('id');
+    }
+
+    /**
+     * The template's report types by label, active or not, as {id, slug, label}
+     * with the slug the old debrief types had ("Call off" -> "call_off").
+     *
+     * @return Collection<int, array{id: int, slug: string, label: string}>
+     */
+    private function loadTypes(?int $templateId): Collection
+    {
+        return TaskReportType::query()
+            ->where('template_id', $templateId)
+            ->orderBy('label')
+            ->get(['id', 'label'])
+            ->map(fn (TaskReportType $type) => $this->typeShape($type))
+            ->values();
+    }
+
+    private function typeShape(TaskReportType $type): array
+    {
+        return ['id' => $type->id, 'slug' => Str::slug($type->label, '_'), 'label' => $type->label];
+    }
+
+    /**
+     * The Employee notes of the stores over the range (cancelled and rejected
+     * left out), newest first, as plain objects with the old debrief fields:
+     * id, store_id, employee_id, type_id, date, note, plus the loaded
+     * employee, type ({id, slug, label} or null) and author (name or null).
+     * Four queries however many notes there are.
+     *
+     * @param  array<int, string>  $stores
+     * @return Collection<int, object>
+     */
+    private function loadNotes(?int $templateId, array $stores, CarbonImmutable $start, CarbonImmutable $end): Collection
+    {
+        $instances = TaskInstance::query()
+            ->where('template_id', $templateId)
+            ->whereIn('store_id', $stores)
+            ->whereBetween('business_date', [$start->toDateString(), $end->toDateString()])
+            ->whereNotIn('status', ['cancelled', 'rejected'])
+            ->with(['reportType', 'createdBy'])
+            ->orderByDesc('business_date')
             ->orderByDesc('id')
             ->get();
+
+        $noteTexts = TaskStepResult::query()
+            ->whereIn('instance_id', $instances->modelKeys())
+            ->where('is_mistaken', false)
+            ->whereNull('superseded_at')
+            ->whereHas('step', fn ($step) => $step->where('slug', 'note'))
+            ->orderBy('id')
+            ->pluck('value_text', 'instance_id');
+
+        $employees = Employee::query()
+            ->whereIn('id', $instances->pluck('subject_employee_id')->filter()->unique())
+            ->get(['id', 'first_name', 'middle_name', 'last_name', 'store_id', 'active'])
+            ->keyBy('id');
+
+        return $instances->map(fn (TaskInstance $i) => (object) [
+            'id' => $i->id,
+            'store_id' => $i->store_id,
+            'employee_id' => $i->subject_employee_id,
+            'employee' => $employees->get($i->subject_employee_id),
+            'type_id' => $i->report_type_id,
+            'type' => $i->reportType ? $this->typeShape($i->reportType) : null,
+            'date' => $i->business_date,
+            'note' => $noteTexts->get($i->id) ?? $i->note,
+            'author' => $i->createdBy?->name,
+        ]);
+    }
+
+    private function inRange(Collection $notes, CarbonImmutable $from, CarbonImmutable $to): Collection
+    {
+        return $notes->filter(fn (object $n) => $n->date->betweenIncluded($from, $to))->values();
     }
 
     /**
@@ -179,14 +252,14 @@ class EmployeeReportService
         return [
             'total_count' => $weekDebriefs->count(),
             'by_type' => $byType,
-            'events' => $weekDebriefs->map(fn (EmployeeDebrief $d) => [
+            'events' => $weekDebriefs->map(fn (object $d) => [
                 'debrief_id' => $d->id,
                 'employee_id' => $d->employee_id,
                 'employee_name' => $d->employee !== null ? $this->fullName($d->employee) : null,
-                'type' => $d->type?->only(['id', 'slug', 'label']),
+                'type' => $d->type,
                 'date' => $d->date->toDateString(),
                 'note' => $d->note,
-                'author' => $d->author?->name,
+                'author' => $d->author,
             ])->values()->all(),
         ];
     }
@@ -201,9 +274,9 @@ class EmployeeReportService
     {
         $byTypeId = $debriefs->groupBy('type_id');
 
-        $rows = $types->map(fn (EmployeeDebriefType $type) => [
-            'type' => $type->only(['id', 'slug', 'label']),
-            'count' => $byTypeId->get($type->id, collect())->count(),
+        $rows = $types->map(fn (array $type) => [
+            'type' => $type,
+            'count' => $byTypeId->get($type['id'], collect())->count(),
         ]);
 
         $rows->push([
@@ -218,13 +291,13 @@ class EmployeeReportService
     // Trend (trailing weeks)
     // -------------------------------------------------------------------------
 
-    private function buildTrend(string $storeId, CarbonImmutable $day, int $trendWeeks, Collection $types): array
+    private function buildTrend(Collection $notes, CarbonImmutable $day, int $trendWeeks, Collection $types): array
     {
         $entries = collect();
 
         for ($i = $trendWeeks - 1; $i >= 0; $i--) {
             [$weekStart, $weekEnd] = $this->isoBusinessWeek($day->subWeeks($i));
-            $entries->push($this->buildTrendWeek($storeId, $weekStart, $weekEnd, $types));
+            $entries->push($this->buildTrendWeek($notes, $weekStart, $weekEnd, $types));
         }
 
         $averages = $this->averageTrendEntries($entries, $types);
@@ -235,9 +308,9 @@ class EmployeeReportService
         ];
     }
 
-    private function buildTrendWeek(string $storeId, CarbonImmutable $weekStart, CarbonImmutable $weekEnd, Collection $types): array
+    private function buildTrendWeek(Collection $notes, CarbonImmutable $weekStart, CarbonImmutable $weekEnd, Collection $types): array
     {
-        $debriefs = $this->loadDebriefs($storeId, $weekStart, $weekEnd);
+        $debriefs = $this->inRange($notes, $weekStart, $weekEnd);
 
         return [
             'week_start' => $weekStart->toDateString(),
@@ -251,15 +324,15 @@ class EmployeeReportService
     {
         $totalAvg = round($entries->avg('total_count'), 2);
 
-        $byTypeAvg = $types->map(function (EmployeeDebriefType $type) use ($entries) {
+        $byTypeAvg = $types->map(function (array $type) use ($entries) {
             $counts = $entries->map(function (array $week) use ($type) {
-                $row = collect($week['by_type'])->firstWhere('type.id', $type->id);
+                $row = collect($week['by_type'])->firstWhere('type.id', $type['id']);
 
                 return $row['count'] ?? 0;
             });
 
             return [
-                'type' => $type->only(['id', 'slug', 'label']),
+                'type' => $type,
                 'average_count' => round($counts->avg(), 2),
             ];
         })->values()->all();

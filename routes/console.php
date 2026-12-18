@@ -162,14 +162,20 @@ Schedule::command('uploads:cleanup-temp')
     ->appendOutputTo(storage_path('logs/cleanup-temp-uploads.log'))
     ->name('cleanup-temp-uploads');
 // ════════════════════════════════════════════════════════════════════════════════════════════
-// KEY DUE NOTIFICATIONS
-Schedule::command('keys:send-due-notifications')
+// PERFECT DAY: create / cancel / mark-missed task instances, then notify the due and late ones
+Schedule::command('tasks:generate')
     ->everyMinute()
     ->timezone('America/New_York')
-    ->withoutOverlapping()
+    ->withoutOverlapping(5)
     ->onOneServer()
-    ->appendOutputTo(storage_path('logs/key-due-notifications.log'))
-    ->name('key-due-notifications');
+    ->name('perfect-day-generate-tasks');
+
+Schedule::command('tasks:send-due-notifications')
+    ->everyMinute()
+    ->timezone('America/New_York')
+    ->withoutOverlapping(5)
+    ->onOneServer()
+    ->name('perfect-day-due-notifications');
 
 // DATA OUTBOX PUBLISHER
 Schedule::command('outbox:publish-pending')

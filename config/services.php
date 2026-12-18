@@ -87,4 +87,16 @@ return [
         // email. A scheduled run fails while it is empty.
         'dashboard_url' => env('REPORTS_DASHBOARD_URL'),
     ],
+
+    // Perfect Day: OperationsPizza shift and clock-out feeds (shared secret).
+    'operations' => [
+        'base_url' => env('OPERATIONS_API_URL'),
+        'secret_key' => env('OPERATIONS_SECRET_KEY'),
+    ],
+
+    // The old forms system ("hooks"): read once by tasks:import-money-owed.
+    'hooks' => [
+        'base_url' => env('HOOKS_API_URL'),
+        'secret_key' => env('HOOKS_API_URL_HEADER_KEY'),
+    ],
 ];

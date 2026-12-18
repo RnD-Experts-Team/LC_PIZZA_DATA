@@ -33,12 +33,15 @@ class ReportDatasetQueryTest extends TestCase
             $table->rememberToken();
             $table->timestamps();
         });
-        Schema::create('employee_debrief_types', function (Blueprint $table) {
-            $table->id();
-            $table->string('slug')->unique();
-            $table->string('label');
-            $table->timestamps();
-        });
+        // The employee notes dataset reads the report types of the Employee note template when the catalog is built.
+        $this->artisan('migrate', [
+            '--path' => [
+                database_path('migrations/2026_12_03_100001_create_task_templates_table.php'),
+                database_path('migrations/2026_12_03_100016_create_task_report_types_table.php'),
+            ],
+            '--realpath' => true,
+            '--force' => true,
+        ])->assertExitCode(0);
 
         config(['database.connections.aggregation' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]);
         DB::purge('aggregation');

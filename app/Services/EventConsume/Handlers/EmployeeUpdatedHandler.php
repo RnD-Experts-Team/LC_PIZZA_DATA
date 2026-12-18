@@ -50,6 +50,15 @@ class EmployeeUpdatedHandler implements EventHandlerInterface
 
             $update['active'] = $this->resolveActiveFromLatestStatus($event, $employeePayload);
 
+            // The whole obsession object arrives in the delta; a null `to`
+            // means it was cleared. Absent from both = unchanged.
+            $changed = $this->changedFields($event);
+            if (array_key_exists('obsession', $changed)) {
+                $update['birth_date'] = $this->birthDate(data_get($changed, 'obsession.to'));
+            } elseif (array_key_exists('obsession', $employeePayload)) {
+                $update['birth_date'] = $this->birthDate($employeePayload['obsession']);
+            }
+
             if (empty($update)) {
                 return;
             }
@@ -208,6 +217,23 @@ class EmployeeUpdatedHandler implements EventHandlerInterface
         }
 
         return null;
+    }
+
+    /**
+     * The date part of obsession.birth_date. Hiring casts it to a date, so it
+     * arrives as an ISO datetime ("1995-04-02T00:00:00.000000Z"); the first ten
+     * characters are the calendar date it was entered as, with no timezone
+     * shift applied.
+     */
+    private function birthDate(mixed $obsession): ?string
+    {
+        $value = is_array($obsession) ? $this->stringOrNull(data_get($obsession, 'birth_date')) : null;
+
+        if ($value === null || preg_match('/^\d{4}-\d{2}-\d{2}/', $value) !== 1) {
+            return null;
+        }
+
+        return substr($value, 0, 10);
     }
 
     private function stringOrNull(mixed $value): ?string

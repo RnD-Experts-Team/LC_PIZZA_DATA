@@ -4,7 +4,7 @@ namespace Tests\Feature\Reports;
 
 use App\Reports\Contract\ReportDataset;
 use App\Reports\Datasets\DailySalesDataset;
-use App\Reports\Datasets\KeyValuesDataset;
+use App\Reports\Datasets\TaskResultsDataset;
 use Closure;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Database\Schema\Blueprint;
@@ -76,7 +76,7 @@ class ReportBuilderPreviewTest extends TestCase
                 'service' => 'Data',
                 'contract_version' => 1,
                 'contract_sha1' => ReportDataset::contractSha1(),
-                'datasets' => [(new DailySalesDataset())->toArray(), (new KeyValuesDataset())->toArray()],
+                'datasets' => [(new DailySalesDataset())->toArray(), (new TaskResultsDataset())->toArray()],
             ]),
             'data.test/api/report-datasets/data.daily_sales/query' => fn (Request $request) => $this->salesAnswer !== null
                 ? ($this->salesAnswer)($request)
@@ -127,7 +127,7 @@ class ReportBuilderPreviewTest extends TestCase
                 ['id' => 'c5', 'kind' => 'formula', 'expr' => 'round(c4, 1)', 'label' => 'Labor % (1dp)'],
                 ['id' => 'c4', 'kind' => 'formula', 'expr' => 'c3 / c1 * 100', 'label' => 'Labor %', 'type' => 'number', 'format' => 'percent'],
             ],
-            'filters' => [['alias' => 'k', 'column' => 'key', 'op' => 'eq', 'value' => 'Labor cost']],
+            'filters' => [['alias' => 'k', 'column' => 'step', 'op' => 'eq', 'value' => 'Labor cost']],
             'sort' => [['id' => 'c1', 'dir' => 'desc']],
             'period' => ['type' => 'fixed', 'from' => '2026-10-21', 'to' => '2026-10-21'],
             'stores' => ['mode' => 'list', 'codes' => ['03795-00001', '03795-00002', '03795-00003']],
@@ -155,7 +155,7 @@ class ReportBuilderPreviewTest extends TestCase
             && $request->hasHeader('Authorization', 'Bearer 1|test-token')
             && $request['group_by'] === ['store', 'date']
             && $request['aggregates'] === [['column' => 'value', 'fn' => 'sum', 'alias' => 'c3']]
-            && $request['filters'] === [['column' => 'key', 'op' => 'eq', 'value' => 'Labor cost']]
+            && $request['filters'] === [['column' => 'step', 'op' => 'eq', 'value' => 'Labor cost']]
             && $request['limit'] === 200
             && ! isset($request['timeout_ms']));
         // The derived AOV is asked for through its inputs, under a prefix no dataset column has.

@@ -70,13 +70,15 @@ class DataDatasetsTest extends TestCase
             $table->rememberToken();
             $table->timestamps();
         });
-        // The debriefs dataset reads its types when the catalog is built.
-        Schema::create('employee_debrief_types', function (Blueprint $table) {
-            $table->id();
-            $table->string('slug')->unique();
-            $table->string('label');
-            $table->timestamps();
-        });
+        // The employee notes dataset reads the report types of the Employee note template when the catalog is built.
+        $this->artisan('migrate', [
+            '--path' => [
+                database_path('migrations/2026_12_03_100001_create_task_templates_table.php'),
+                database_path('migrations/2026_12_03_100016_create_task_report_types_table.php'),
+            ],
+            '--realpath' => true,
+            '--force' => true,
+        ])->assertExitCode(0);
 
         $memory = ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '', 'foreign_key_constraints' => false];
         config([
@@ -425,7 +427,7 @@ class DataDatasetsTest extends TestCase
     public static function datasets(): array
     {
         // The debriefs and key values tables belong to other tests.
-        $skipped = [\App\Reports\Datasets\EmployeeDebriefsDataset::class, \App\Reports\Datasets\KeyValuesDataset::class];
+        $skipped = [\App\Reports\Datasets\EmployeeDebriefsDataset::class, \App\Reports\Datasets\TaskResultsDataset::class];
 
         return array_map(fn (string $class) => [$class], array_values(array_diff(ReportDatasets::DATASETS, $skipped)));
     }
