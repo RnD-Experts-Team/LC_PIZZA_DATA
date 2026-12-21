@@ -230,6 +230,10 @@ class CatalogSeederTest extends TestCase
             $this->assertSame('store_close', $trigger('closing-cash')->sole()->type);
             $this->assertSame('clock_out', $trigger('register-handover-clock-out')->sole()->type);
             $this->assertSame('birthday', $trigger('happy-birthday')->sole()->type);
+            $rating = $trigger('shift-rating')->sole();
+            $this->assertSame(['shift_end', 60, 60, 120], [$rating->type, $rating->offset_minutes, $rating->appear_before_minutes, $rating->late_after_minutes]);
+            // Left by a manager, never generated.
+            $this->assertCount(0, $trigger('handover'));
             $this->assertSame('pos_ready', $trigger('cash-check-vs-pos')->sole()->type);
             $this->assertSame('report_it', $trigger('report-sick-hours')->sole()->type);
             $this->assertSame('daily', $trigger('daily-hours-validation')->sole()->frequency_type);
@@ -294,7 +298,7 @@ class CatalogSeederTest extends TestCase
     {
         $this->runSeeder();
 
-        $answers = ['none', 'boolean', 'number', 'money', 'decimal', 'text', 'choice', 'employee', 'date', 'item_list', 'store', 'shift'];
+        $answers = ['none', 'boolean', 'number', 'money', 'decimal', 'rating', 'text', 'choice', 'employee', 'date', 'item_list', 'store', 'shift'];
         $proofs = ['none', 'camera', 'photo', 'video', 'file', 'camera_or_photo'];
         $tiles = ['making', 'landing', 'boh', 'register', 'any'];
         $categories = ['cash', 'people', 'scheduling', 'store', 'inventory', 'ordering', 'cleaning', 'reporting'];
@@ -420,13 +424,36 @@ class CatalogSeederTest extends TestCase
         }
     }
 
+    public function test_a_database_seeded_before_the_owners_choices_gets_them_from_the_migration(): void
+    {
+        $this->runSeeder();
+        // As testing had them: seeded as each manager, the orders retired.
+        TaskTemplate::query()->whereIn('slug', ['ds-daily-checklist', 'hnr-daily', 'pi-portioning', 'pi-usage-review', 'or-receive-order', 'labor-and-hours'])->update(['fill_mode' => 'each_manager']);
+        TaskTemplate::query()->whereIn('slug', ['blueline-order', 'pepsi-order', 'inventory-daily'])->update(['is_active' => false]);
+
+        (require database_path('migrations/2026_12_03_100033_apply_owner_template_modes.php'))->up();
+
+        foreach (['ds-daily-checklist', 'hnr-daily', 'pi-portioning', 'pi-usage-review', 'or-receive-order'] as $slug) {
+            $this->assertSame('store_once', $this->template($slug)->fill_mode, $slug);
+        }
+        $this->assertSame('each_manager', $this->template('labor-and-hours')->fill_mode, 'not one the owner edited');
+        $this->assertTrue($this->template('blueline-order')->is_active);
+        $this->assertTrue($this->template('pepsi-order')->is_active);
+        $this->assertFalse($this->template('inventory-daily')->is_active);
+    }
+
     public function test_the_a14_tasks_replace_the_old_inventory_ordering_and_dough_tasks(): void
     {
         $this->addStores('03795-00001');
         $this->runSeeder();
 
-        foreach (['inventory-daily', 'inventory-weekly', 'blueline-order', 'pepsi-order', 'dough-and-sauce-counts'] as $slug) {
+        foreach (['inventory-daily', 'inventory-weekly', 'dough-and-sauce-counts'] as $slug) {
             $this->assertFalse($this->template($slug)->is_active, $slug);
+        }
+
+        // The owner kept the Blue Line and Pepsi orders (their order days come from the old key schedules).
+        foreach (['blueline-order', 'pepsi-order'] as $slug) {
+            $this->assertTrue($this->template($slug)->is_active, $slug);
         }
 
         $exception = $this->template('resolve-exception');

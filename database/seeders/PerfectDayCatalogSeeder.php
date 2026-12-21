@@ -480,6 +480,27 @@ class PerfectDayCatalogSeeder extends Seeder
                 ],
                 'triggers' => [['type' => 'birthday']],
             ],
+            [
+                'slug' => 'shift-rating',
+                'name' => 'Rate the shift',
+                'category' => 'people',
+                'fill_mode' => 'store_once',
+                'icon' => 'star',
+                'overseers' => ['Store Manager'],
+                'description' => 'An employee\'s shift ended. Rate it out of 5 and add a note: it stays on the employee\'s record.',
+                'steps' => [
+                    $this->step('rating', 'How was the employee\'s shift?', [
+                        'answer_type' => 'rating',
+                        'answer_required' => true,
+                    ]),
+                    $this->step('note', 'Notes about this shift', [
+                        'tip' => 'What went well, what didn\'t. This stays on the employee\'s record.',
+                        'answer_type' => 'text',
+                    ]),
+                ],
+                // Appears at the shift end, due an hour later, late two hours after that.
+                'triggers' => [['type' => 'shift_end', 'offset' => 60, 'appear' => 60, 'late' => 120]],
+            ],
 
             // ───────────── Store ─────────────
             [
@@ -888,8 +909,7 @@ class PerfectDayCatalogSeeder extends Seeder
                 'name' => 'BlueLine order',
                 'category' => 'ordering',
                 'fill_mode' => 'each_manager',
-                // Retired: replaced by the A14 inventory and ordering tasks; kept for history and the key import.
-                'active' => false,
+                // Active (owner, 2026-12-21): each store's order days come from its old key schedule (tasks:import-keys).
                 'description' => 'Submit the BlueLine order on your order day.',
                 'steps' => [
                     $this->yesNo('blueline_order_sent', 'Have you submitted your BlueLine order and sent the percentage to the Altametrics group?'),
@@ -900,8 +920,7 @@ class PerfectDayCatalogSeeder extends Seeder
                 'name' => 'Pepsi order',
                 'category' => 'ordering',
                 'fill_mode' => 'each_manager',
-                // Retired: replaced by the A14 inventory and ordering tasks; kept for history and the key import.
-                'active' => false,
+                // Active (owner, 2026-12-21): each store's order days come from its old key schedule (tasks:import-keys).
                 'description' => 'Place the Pepsi order on your order day.',
                 'steps' => [
                     $this->yesNo('pepsi_order_sent', 'Have you placed your Pepsi order and sent the percentage to the Altametrics group?'),
@@ -1368,6 +1387,20 @@ class PerfectDayCatalogSeeder extends Seeder
                 ],
                 'triggers' => [['type' => 'report_it']],
                 'report_types' => $this->debriefTypes(),
+            ],
+            [
+                // "Leave a task": made by a manager for the next person, the whole store or one
+                // manager (POST /engine/stores/{store}/handovers). Never generated, so no triggers.
+                'slug' => 'handover',
+                'icon' => 'notebook-pen',
+                'name' => 'Task left for you',
+                'category' => 'store',
+                'fill_mode' => 'store_once',
+                'description' => 'A manager left this task for you. Do it, then tell them how it went.',
+                'steps' => [
+                    $this->step('done_note', 'Anything to tell them back?', ['answer_type' => 'text']),
+                    $this->step('photo', 'Photo', ['proof_type' => 'camera_or_photo', 'camera_tile' => 'any']),
+                ],
             ],
             [
                 'slug' => 'report-sick-hours',

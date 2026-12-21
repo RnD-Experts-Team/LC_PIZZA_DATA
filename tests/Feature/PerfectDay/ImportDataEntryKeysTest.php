@@ -221,7 +221,11 @@ class ImportDataEntryKeysTest extends TestCase
         $this->assertSame(1, $weekly->week_day);
 
         // Retired templates get no schedule.
-        foreach (['inventory-daily', 'inventory-weekly', 'blueline-order'] as $retired) {
+        // Blue Line keeps each store's own order days.
+        $this->assertSame([[2, 3]], $this->triggers('blueline-order', self::A)->map->week_days->all());
+        $this->assertSame([[4]], $this->triggers('blueline-order', self::B)->map->week_days->all());
+
+        foreach (['inventory-daily', 'inventory-weekly'] as $retired) {
             $this->assertCount(0, $this->triggers($retired, self::A), $retired);
         }
 

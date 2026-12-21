@@ -10,6 +10,7 @@ class TaskHelpItem extends Model
     protected $fillable = [
         'template_id',
         'step_id',
+        'instance_id',
         'position',
         'kind',
         'label',

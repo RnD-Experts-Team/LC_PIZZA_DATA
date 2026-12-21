@@ -105,7 +105,7 @@ class TaskInstanceService
         $instances->load([
             'template.helpItems',
             'template.roles' => fn ($q) => $q->orderBy('id'),
-            'completedBy', 'createdBy', 'skippedBy', 'cancelledBy', 'reportType', 'approval.decidedBy', 'approval.roles',
+            'completedBy', 'createdBy', 'skippedBy', 'cancelledBy', 'leftBy', 'assignedUser', 'files', 'reportType', 'approval.decidedBy', 'approval.roles',
         ]);
 
         if ($withSteps) {
@@ -151,6 +151,22 @@ class TaskInstanceService
             'source_type' => $i->source_type,
             'source_ref' => $i->source_ref,
             'note' => $i->note,
+            // "Leave a task": what to do, and who left it for whom (left_for null = the whole store).
+            'title' => $i->title,
+            'details' => $i->details,
+            'left_by' => $i->leftBy ? ['id' => $i->leftBy->id, 'name' => $i->leftBy->name] : null,
+            'left_for' => $i->left_by_user_id !== null && $i->assignedUser ? ['id' => $i->assignedUser->id, 'name' => $i->assignedUser->name] : null,
+            'files' => $i->files->map(fn ($f) => $this->help($f))->all(),
+            // "Yesterday's number missed its limit": the number, the limit and the day it is about.
+            'limit_check' => $i->limit_metric === null ? null : [
+                'metric' => $i->limit_metric,
+                'label' => TriggerMetrics::label($i->limit_metric),
+                'unit' => TriggerMetrics::unit($i->limit_metric),
+                'business_date' => $i->source_ref,
+                'value' => $i->limit_actual,
+                'comparison' => $i->limit_comparison,
+                'limit' => $i->limit_value,
+            ],
             'subject_employee_id' => $i->subject_employee_id,
             'subject_name' => $i->subject_name,
             'parent_instance_id' => $i->parent_instance_id,
@@ -620,6 +636,14 @@ class TaskInstanceService
                 if ($value !== null) {
                     is_numeric($value) || throw ValidationException::withMessages(['value' => ['value must be numeric.']]);
                     $columns['value_number'] = (float) $value;
+                }
+                break;
+            case 'rating':
+                // A whole number from 1 to 5 (the dashboard draws stars).
+                if ($value !== null && $value !== '') {
+                    filter_var($value, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 5]]) !== false
+                        || throw ValidationException::withMessages(['value' => ['The rating must be a whole number from 1 to 5.']]);
+                    $columns['value_number'] = (int) $value;
                 }
                 break;
             case 'text':
@@ -1444,7 +1468,7 @@ class TaskInstanceService
 
         return match ($step->answer_type) {
             'boolean' => $result->value_boolean !== null,
-            'number', 'money', 'decimal' => $result->value_number !== null,
+            'number', 'money', 'decimal', 'rating' => $result->value_number !== null,
             'text' => filled($result->value_text),
             'choice' => $result->choice_id !== null,
             'employee' => $result->employee_id !== null || filled($result->value_text),

@@ -50,7 +50,7 @@ class SaveTaskTemplateRequest extends FormRequest
             'steps.*.slug' => 'nullable|string|max:255|distinct',
             'steps.*.title' => 'required|string|max:255',
             'steps.*.tip' => 'nullable|string',
-            'steps.*.answer_type' => 'required|in:none,boolean,number,money,decimal,text,choice,employee,date,item_list,store,shift',
+            'steps.*.answer_type' => 'required|in:none,boolean,number,money,decimal,rating,text,choice,employee,date,item_list,store,shift',
             'steps.*.answer_required' => 'sometimes|boolean',
             'steps.*.proof_type' => 'required|in:none,camera,photo,video,file,camera_or_photo',
             'steps.*.proof_required' => 'sometimes|boolean',

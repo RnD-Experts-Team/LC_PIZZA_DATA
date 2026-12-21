@@ -84,7 +84,8 @@ class ImportDataEntryKeys extends Command
     /**
      * Where an old key's schedule goes when its answers' template is retired: the daily and weekly
      * inventory keys schedule the A14 "Inventory count". Rules of other retired templates (waste,
-     * transfers, Blue Line, Pepsi, dough counts) are not copied: the A14 tasks have their own triggers.
+     * transfers, dough counts) are not copied: the A14 tasks have their own triggers. Blue Line and Pepsi
+     * orders are active: each store keeps its own order days.
      */
     public const SCHEDULE_TARGET = [
         17 => 'pi-inventory-count',

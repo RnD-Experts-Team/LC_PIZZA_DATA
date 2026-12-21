@@ -11,6 +11,7 @@ use App\Models\PerfectDay\TaskStepResult;
 use App\Models\PerfectDay\TaskTemplate;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
@@ -36,6 +37,13 @@ class EmployeeReportService
 
     private const NOTE_TEMPLATE_SLUG = 'report-employee-note';
 
+    private const RATING_TEMPLATE_SLUG = 'shift-rating';
+
+    /** A rating at or under this is low. */
+    private const LOW_RATING = 2;
+
+    private const LOWEST_EMPLOYEES = 5;
+
     public function getEmployeeReport(string $storeId, string $date, ?int $trendWeeks = null): array
     {
         $day = CarbonImmutable::parse($date)->startOfDay();
@@ -49,6 +57,7 @@ class EmployeeReportService
         // One load covers the week and the whole trailing trend.
         $trendStart = $this->isoBusinessWeek($day->subWeeks($trendWeeks - 1))[0];
         $notes = $this->loadNotes($templateId, [$storeId], $trendStart, $weekEnd);
+        $ratings = $this->loadRatings([$storeId], $trendStart, $weekEnd);
 
         $headcount = $this->buildHeadcount($storeId);
         $weekDebriefs = $this->inRange($notes, $weekStart, $weekEnd);
@@ -68,6 +77,7 @@ class EmployeeReportService
             'debriefs' => $debriefs,
             'trend' => $trend,
             'employees' => $employees,
+            'ratings' => $this->buildRatings($ratings, $weekDebriefs, $weekStart, $weekEnd, $day, $trendWeeks),
         ];
     }
 
@@ -82,6 +92,8 @@ class EmployeeReportService
         $templateId = $this->noteTemplateId();
         $types = $this->loadTypes($templateId);
         $debriefs = $this->loadNotes($templateId, $stores, $start, $end);
+        $ratings = $this->loadRatings($stores, $start, $end);
+        $ratingsByStore = $ratings->groupBy('store_id');
 
         $roster = Employee::query()
             ->whereIn('store_id', $stores)
@@ -117,6 +129,12 @@ class EmployeeReportService
             ],
             'by_type' => $summary['by_type'],
             'weeks' => $weeks,
+            // All the stores asked together, each store's numbers in by_store (without a trend of its own).
+            'ratings' => $this->multiStoreRatings($ratings, $start, $end) + [
+                'by_store' => collect($stores)->mapWithKeys(fn (string $store) => [
+                    $store => array_diff_key($this->multiStoreRatings($ratingsByStore->get($store, collect()), $start, $end), ['trend' => true]),
+                ])->all(),
+            ],
             'by_store' => collect($stores)->mapWithKeys(fn (string $store) => [$store => [
                 'active_employees' => $roster->where('store_id', $store)->where('active', true)->count(),
                 'total_count' => $debriefsByStore->get($store, collect())->count(),
@@ -189,33 +207,30 @@ class EmployeeReportService
 
     /**
      * The Employee notes of the stores over the range (cancelled and rejected
-     * left out), newest first, as plain objects with the old debrief fields:
-     * id, store_id, employee_id, type_id, date, note, plus the loaded
-     * employee, type ({id, slug, label} or null) and author (name or null).
-     * Four queries however many notes there are.
+     * left out; no range = all of them; one employee when given), newest
+     * first, as plain objects with the old debrief fields: id, store_id,
+     * employee_id, type_id, date, note, plus the loaded employee, type
+     * ({id, slug, label} or null), author (name or null) and at (when it was
+     * filed). Four queries however many notes there are.
      *
      * @param  array<int, string>  $stores
      * @return Collection<int, object>
      */
-    private function loadNotes(?int $templateId, array $stores, CarbonImmutable $start, CarbonImmutable $end): Collection
+    private function loadNotes(?int $templateId, array $stores, ?CarbonImmutable $start, ?CarbonImmutable $end, ?int $employeeId = null): Collection
     {
         $instances = TaskInstance::query()
             ->where('template_id', $templateId)
             ->whereIn('store_id', $stores)
-            ->whereBetween('business_date', [$start->toDateString(), $end->toDateString()])
+            ->when($start !== null, fn ($q) => $q->where('business_date', '>=', $start->toDateString()))
+            ->when($end !== null, fn ($q) => $q->where('business_date', '<=', $end->toDateString()))
+            ->when($employeeId !== null, fn ($q) => $q->where('subject_employee_id', $employeeId))
             ->whereNotIn('status', ['cancelled', 'rejected'])
             ->with(['reportType', 'createdBy'])
             ->orderByDesc('business_date')
             ->orderByDesc('id')
             ->get();
 
-        $noteTexts = TaskStepResult::query()
-            ->whereIn('instance_id', $instances->modelKeys())
-            ->where('is_mistaken', false)
-            ->whereNull('superseded_at')
-            ->whereHas('step', fn ($step) => $step->where('slug', 'note'))
-            ->orderBy('id')
-            ->pluck('value_text', 'instance_id');
+        $noteTexts = $this->currentAnswers($instances, 'note')->pluck('value_text', 'instance_id');
 
         $employees = Employee::query()
             ->whereIn('id', $instances->pluck('subject_employee_id')->filter()->unique())
@@ -232,7 +247,26 @@ class EmployeeReportService
             'date' => $i->business_date,
             'note' => $noteTexts->get($i->id) ?? $i->note,
             'author' => $i->createdBy?->name,
+            'at' => $this->iso($i->completed_at ?? $i->created_at),
         ]);
+    }
+
+    /**
+     * The current answer (not a replaced or mistaken one) of the step with the
+     * slug, one per instance, keyed by instance id.
+     *
+     * @return Collection<int, TaskStepResult>
+     */
+    private function currentAnswers(Collection $instances, string $stepSlug): Collection
+    {
+        return TaskStepResult::query()
+            ->whereIn('instance_id', $instances->modelKeys())
+            ->where('is_mistaken', false)
+            ->whereNull('superseded_at')
+            ->whereHas('step', fn ($step) => $step->where('slug', $stepSlug))
+            ->orderBy('id')
+            ->get(['id', 'instance_id', 'value_text', 'value_number'])
+            ->keyBy('instance_id');
     }
 
     private function inRange(Collection $notes, CarbonImmutable $from, CarbonImmutable $to): Collection
@@ -377,6 +411,191 @@ class EmployeeReportService
     }
 
     // -------------------------------------------------------------------------
+    // Shift ratings ("Rate the shift" tasks) and the notes beside them
+    // -------------------------------------------------------------------------
+
+    /**
+     * One employee's ratings and Employee notes at a store over an optional
+     * range: the average and count of the ratings, and every item newest first.
+     */
+    public function getEmployeeRatings(string $storeId, int $employeeId, ?CarbonImmutable $from, ?CarbonImmutable $to): array
+    {
+        $ratings = $this->loadRatings([$storeId], $from, $to, $employeeId);
+        $notes = $this->loadNotes($this->noteTemplateId(), [$storeId], $from, $to, $employeeId);
+
+        return [
+            'average' => $this->ratingStats($ratings)['average'],
+            'count' => $ratings->count(),
+            'items' => $this->feed($ratings, $notes)
+                ->map(fn (array $row) => Arr::only($row, ['at', 'rating', 'note', 'kind', 'by', 'task_id']))
+                ->all(),
+        ];
+    }
+
+    /**
+     * The done "Rate the shift" tasks of the stores over the range (no range =
+     * all of them; one employee when given), newest first, as plain objects:
+     * id, store_id, employee_id, name, rating (1..5), note, by (who rated),
+     * date (business date) and at (when it was rated, ISO). Five queries
+     * however many ratings there are.
+     *
+     * @param  array<int, string>  $stores
+     * @return Collection<int, object>
+     */
+    private function loadRatings(array $stores, ?CarbonImmutable $start, ?CarbonImmutable $end, ?int $employeeId = null): Collection
+    {
+        $templateId = TaskTemplate::query()->withTrashed()->where('slug', self::RATING_TEMPLATE_SLUG)->value('id');
+
+        $instances = TaskInstance::query()
+            ->where('template_id', $templateId)
+            ->whereIn('store_id', $stores)
+            ->where('status', 'done')
+            ->when($start !== null, fn ($q) => $q->where('business_date', '>=', $start->toDateString()))
+            ->when($end !== null, fn ($q) => $q->where('business_date', '<=', $end->toDateString()))
+            ->when($employeeId !== null, fn ($q) => $q->where('subject_employee_id', $employeeId))
+            ->with('completedBy')
+            ->get();
+
+        $values = $this->currentAnswers($instances, 'rating');
+        $texts = $this->currentAnswers($instances, 'note');
+
+        $employees = Employee::query()
+            ->whereIn('id', $instances->pluck('subject_employee_id')->filter()->unique())
+            ->get(['id', 'first_name', 'middle_name', 'last_name', 'store_id', 'active'])
+            ->keyBy('id');
+
+        return $instances
+            ->filter(fn (TaskInstance $i) => $values->get($i->id)?->value_number !== null)
+            ->map(fn (TaskInstance $i) => (object) [
+                'id' => $i->id,
+                'store_id' => $i->store_id,
+                'employee_id' => $i->subject_employee_id,
+                'name' => $employees->has($i->subject_employee_id) ? $this->fullName($employees->get($i->subject_employee_id)) : $i->subject_name,
+                'rating' => (int) $values->get($i->id)->value_number,
+                'note' => $texts->get($i->id)?->value_text,
+                'by' => $i->completedBy?->name,
+                'date' => $i->business_date,
+                'at' => $this->iso($i->completed_at ?? $i->appears_at),
+            ])
+            ->sortBy([['at', 'desc'], ['id', 'desc']])
+            ->values();
+    }
+
+    /** {average (2 decimals, null when none), count, low_count} of already-loaded ratings. */
+    private function ratingStats(Collection $ratings): array
+    {
+        return [
+            'average' => $ratings->isEmpty() ? null : round($ratings->avg('rating'), 2),
+            'count' => $ratings->count(),
+            'low_count' => $ratings->where('rating', '<=', self::LOW_RATING)->count(),
+        ];
+    }
+
+    private function ratingTrendWeek(Collection $ratings, CarbonImmutable $weekStart, CarbonImmutable $weekEnd): array
+    {
+        $stats = $this->ratingStats($this->inRange($ratings, $weekStart, $weekEnd));
+
+        return ['week_start' => $weekStart->toDateString(), 'average' => $stats['average'], 'count' => $stats['count']];
+    }
+
+    /**
+     * The `ratings` of the employee report: the week's numbers, per employee,
+     * the same trailing weeks as the debrief trend, and the week's feed of
+     * ratings and Employee notes, newest first.
+     */
+    private function buildRatings(Collection $ratings, Collection $weekDebriefs, CarbonImmutable $weekStart, CarbonImmutable $weekEnd, CarbonImmutable $day, int $trendWeeks): array
+    {
+        $week = $this->inRange($ratings, $weekStart, $weekEnd);
+
+        $trend = [];
+        for ($i = $trendWeeks - 1; $i >= 0; $i--) {
+            [$start, $end] = $this->isoBusinessWeek($day->subWeeks($i));
+            $trend[] = $this->ratingTrendWeek($ratings, $start, $end);
+        }
+
+        return $this->ratingStats($week) + [
+            'by_employee' => $week->whereNotNull('employee_id')->groupBy('employee_id')->map(function (Collection $own, int $id) {
+                $stats = $this->ratingStats($own);
+
+                return [
+                    'employee_id' => $id,
+                    'name' => $own->first()->name,
+                    'average' => $stats['average'],
+                    'count' => $stats['count'],
+                    'last_rating' => $own->first()->rating,
+                    'last_at' => $own->first()->at,
+                ];
+            })->sortBy('name')->values()->all(),
+            'trend' => $trend,
+            'notes' => $this->feed($week, $weekDebriefs)
+                ->map(fn (array $row) => Arr::only($row, ['at', 'employee_id', 'name', 'rating', 'note', 'kind', 'by']))
+                ->all(),
+        ];
+    }
+
+    /**
+     * The `ratings` of a store (or of all the stores) in Business Reports: the
+     * numbers, the lowest-rated employees (at least 2 ratings, up to 5) and
+     * the rating trend by business week, like the debrief weeks.
+     */
+    private function multiStoreRatings(Collection $ratings, CarbonImmutable $start, CarbonImmutable $end): array
+    {
+        $trend = [];
+        for ($w = $start->startOfWeek(CarbonInterface::TUESDAY); $w->lte($end); $w = $w->addWeek()) {
+            $trend[] = $this->ratingTrendWeek($ratings, $w, $w->addDays(6));
+        }
+
+        $lowest = $ratings->whereNotNull('employee_id')->groupBy('employee_id')
+            ->filter(fn (Collection $own) => $own->count() >= 2)
+            ->map(fn (Collection $own, int $id) => [
+                'employee_id' => $id,
+                'name' => $own->first()->name,
+                'average' => $this->ratingStats($own)['average'],
+                'count' => $own->count(),
+            ])
+            ->sortBy([['average', 'asc'], ['name', 'asc']])
+            ->take(self::LOWEST_EMPLOYEES)
+            ->values()
+            ->all();
+
+        return $this->ratingStats($ratings) + ['lowest' => $lowest, 'trend' => $trend];
+    }
+
+    /**
+     * Ratings and Employee notes in one list, newest first, as rows of
+     * at, employee_id, name, rating (null for a note), note, kind
+     * ("rating" or "employee_note"), by and task_id.
+     *
+     * @return Collection<int, array<string, mixed>>
+     */
+    private function feed(Collection $ratings, Collection $notes): Collection
+    {
+        return $ratings
+            ->map(fn (object $r) => [
+                'at' => $r->at,
+                'employee_id' => $r->employee_id,
+                'name' => $r->name,
+                'rating' => $r->rating,
+                'note' => $r->note,
+                'kind' => 'rating',
+                'by' => $r->by,
+                'task_id' => $r->id,
+            ])
+            ->concat($notes->map(fn (object $n) => [
+                'at' => $n->at,
+                'employee_id' => $n->employee_id,
+                'name' => $n->employee !== null ? $this->fullName($n->employee) : null,
+                'rating' => null,
+                'note' => $n->note,
+                'kind' => 'employee_note',
+                'by' => $n->author,
+                'task_id' => $n->id,
+            ]))
+            ->sortBy([['at', 'desc'], ['task_id', 'desc']])
+            ->values();
+    }
+
+    // -------------------------------------------------------------------------
     // Summary
     // -------------------------------------------------------------------------
 
@@ -401,6 +620,11 @@ class EmployeeReportService
         $start = $date->startOfWeek(CarbonInterface::TUESDAY);
 
         return [$start, $start->addDays(6)];
+    }
+
+    private function iso(?CarbonInterface $date): ?string
+    {
+        return $date?->toImmutable()->utc()->toIso8601ZuluString();
     }
 
     private function fullName(Employee $employee): string

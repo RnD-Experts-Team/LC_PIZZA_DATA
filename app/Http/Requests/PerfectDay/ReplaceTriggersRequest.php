@@ -6,7 +6,9 @@ use App\Console\Commands\GenerateTasks;
 use App\Models\PerfectDay\TaskTrigger;
 use App\Models\Store;
 use Carbon\Carbon;
+use App\Services\PerfectDay\TriggerMetrics;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 class ReplaceTriggersRequest extends FormRequest
 {
@@ -19,7 +21,7 @@ class ReplaceTriggersRequest extends FormRequest
     {
         return [
             'triggers' => 'present|array',
-            'triggers.*.type' => 'required|in:calendar,store_open,store_close,shift_start,shift_end,clock_out,birthday,sensor_out_of_range,pos_ready,deposit_day,interval,order_delivery,supplier_cutoff,follow_up,report_it',
+            'triggers.*.type' => 'required|in:calendar,store_open,store_close,shift_start,shift_end,clock_out,birthday,sensor_out_of_range,pos_ready,pos_limit,deposit_day,interval,order_delivery,supplier_cutoff,follow_up,report_it',
             'triggers.*.offset_minutes' => 'sometimes|integer',
             'triggers.*.appear_before_minutes' => 'sometimes|integer|min:0',
             'triggers.*.late_after_minutes' => 'nullable|integer|min:0',
@@ -34,6 +36,10 @@ class ReplaceTriggersRequest extends FormRequest
             'triggers.*.due_zone' => 'sometimes|in:store,Asia/Damascus',
             'triggers.*.repeat_minutes' => 'nullable|integer|between:5,720',
             'triggers.*.supplier' => 'nullable|string|max:20',
+            // pos_limit only (checked in withValidator).
+            'triggers.*.metric' => ['nullable', 'string', Rule::in(array_keys(TriggerMetrics::CATALOG))],
+            'triggers.*.comparison' => ['nullable', Rule::in(TriggerMetrics::COMPARISONS)],
+            'triggers.*.limit_value' => 'nullable|numeric|between:-9999999999.99,9999999999.99',
             'triggers.*.busy_days' => 'sometimes|in:any,only,skip',
             'triggers.*.starts_at' => 'required|date_format:Y-m-d',
             'triggers.*.ends_at' => 'nullable|date_format:Y-m-d',
@@ -48,7 +54,24 @@ class ReplaceTriggersRequest extends FormRequest
     public function withValidator($validator): void
     {
         $validator->after(function ($validator) {
+            // One limit per metric per store in a template (every trigger row is one store).
+            $limits = [];
+
             foreach ((array) $this->input('triggers', []) as $i => $t) {
+                foreach (self::limitErrors((array) $t) as $field => $message) {
+                    $validator->errors()->add("triggers.$i.$field", $message);
+                }
+
+                if (($t['type'] ?? null) === 'pos_limit' && is_string($t['metric'] ?? null)) {
+                    foreach ((array) ($t['store_ids'] ?? []) as $store) {
+                        if (isset($limits[$store][$t['metric']])) {
+                            $validator->errors()->add("triggers.$i", "{$store} already has a limit for ".TriggerMetrics::label($t['metric']).' in this task.');
+                        }
+
+                        $limits[$store][$t['metric']] = true;
+                    }
+                }
+
                 if (($t['type'] ?? null) === 'calendar') {
                     if (empty($t['frequency_type'])) {
                         $validator->errors()->add("triggers.$i.frequency_type", 'frequency_type is required for a calendar trigger.');
@@ -85,6 +108,37 @@ class ReplaceTriggersRequest extends FormRequest
                 }
             }
         });
+    }
+
+    /**
+     * A pos_limit trigger needs its metric, comparison and limit (either_way: a limit of 0 or more); any
+     * other type takes none of them. Shared with the preview. @return array<string, string> field => message
+     */
+    public static function limitErrors(array $t): array
+    {
+        $errors = [];
+
+        if (($t['type'] ?? null) !== 'pos_limit') {
+            foreach (['metric', 'comparison', 'limit_value'] as $field) {
+                if (($t[$field] ?? null) !== null) {
+                    $errors[$field] = "{$field} is only for a pos_limit trigger.";
+                }
+            }
+
+            return $errors;
+        }
+
+        foreach (['metric', 'comparison', 'limit_value'] as $field) {
+            if (($t[$field] ?? null) === null || $t[$field] === '') {
+                $errors[$field] = "{$field} is required for a pos_limit trigger.";
+            }
+        }
+
+        if (($t['comparison'] ?? null) === 'either_way' && is_numeric($t['limit_value'] ?? null) && (float) $t['limit_value'] < 0) {
+            $errors['limit_value'] = 'Either way compares the size of the number: the limit must be 0 or more.';
+        }
+
+        return $errors;
     }
 
     /**

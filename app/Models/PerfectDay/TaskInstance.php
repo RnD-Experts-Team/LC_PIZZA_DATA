@@ -23,6 +23,13 @@ class TaskInstance extends Model
         'source_type',
         'source_ref',
         'note',
+        'title',
+        'details',
+        'left_by_user_id',
+        'limit_metric',
+        'limit_comparison',
+        'limit_value',
+        'limit_actual',
         'occurrence_key',
         'assignee_key',
         'assigned_user_id',
@@ -49,6 +56,8 @@ class TaskInstance extends Model
     protected $casts = [
         'business_date' => 'date',
         'assignee_key' => 'integer',
+        'limit_value' => 'float',
+        'limit_actual' => 'float',
         'appears_at' => 'datetime',
         'due_at' => 'datetime',
         'late_at' => 'datetime',
@@ -128,6 +137,18 @@ class TaskInstance extends Model
     public function skippedBy(): BelongsTo
     {
         return $this->belongsTo(User::class, 'skipped_by_user_id');
+    }
+
+    /** Who left it ("Leave a task"); null for every generated task. */
+    public function leftBy(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'left_by_user_id');
+    }
+
+    /** The pictures left with it. */
+    public function files(): HasMany
+    {
+        return $this->hasMany(TaskHelpItem::class, 'instance_id')->orderBy('position')->orderBy('id');
     }
 
     public function cancelledBy(): BelongsTo

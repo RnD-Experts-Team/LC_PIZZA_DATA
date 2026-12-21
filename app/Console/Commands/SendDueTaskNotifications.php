@@ -67,14 +67,17 @@ class SendDueTaskNotifications extends Command
     {
         $template = $instance->template;
 
+        // A task left by a manager goes by its own title.
+        $name = $instance->title ?? $template->name;
         $payload = [
             'type' => $type,
-            'title' => $instance->subject_name ? "{$template->name} - {$instance->subject_name}" : $template->name,
-            'body' => "{$template->name} {$phrase} at store {$instance->store_id}.",
+            'title' => $instance->subject_name ? "{$name} - {$instance->subject_name}" : $name,
+            'body' => "{$name} {$phrase} at store {$instance->store_id}.",
             'action_url' => "/dashboard/perfect-day?store={$instance->store_id}&task={$instance->id}",
         ];
 
-        if ($template->fill_mode === 'each_manager' && $instance->assigned_user_id !== null) {
+        // One manager's own task (each_manager, or a task left for them): to that user only.
+        if ($instance->assigned_user_id !== null) {
             return ['notifications.v1.notification.send', [
                 'channels' => ['web', 'mobile'],
                 'users' => [['id' => (int) $instance->assigned_user_id, 'data' => $payload]],
