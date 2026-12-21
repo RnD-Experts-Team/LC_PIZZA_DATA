@@ -2,7 +2,9 @@
 
 namespace App\Http\Requests\PerfectDay;
 
+use App\Services\PerfectDay\TriggerMetrics;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 /** One trigger as the editor holds it (saved or not), a store and a day to start from. */
 class PreviewTriggerRequest extends FormRequest
@@ -20,7 +22,7 @@ class PreviewTriggerRequest extends FormRequest
             'count' => 'nullable|integer|min:1|max:50',
 
             'trigger' => 'required|array',
-            'trigger.type' => 'required|in:calendar,store_open,store_close,shift_start,shift_end,clock_out,birthday,sensor_out_of_range,pos_ready,deposit_day,interval,order_delivery,supplier_cutoff,follow_up,report_it',
+            'trigger.type' => 'required|in:calendar,store_open,store_close,shift_start,shift_end,clock_out,birthday,sensor_out_of_range,pos_ready,pos_limit,deposit_day,interval,order_delivery,supplier_cutoff,follow_up,report_it',
             'trigger.offset_minutes' => 'sometimes|integer',
             'trigger.appear_before_minutes' => 'sometimes|integer|min:0',
             'trigger.late_after_minutes' => 'nullable|integer|min:0',
@@ -35,6 +37,9 @@ class PreviewTriggerRequest extends FormRequest
             'trigger.due_zone' => 'sometimes|in:store,Asia/Damascus',
             'trigger.repeat_minutes' => 'nullable|integer|between:5,720',
             'trigger.supplier' => 'nullable|string|max:20',
+            'trigger.metric' => ['nullable', 'string', Rule::in(array_keys(TriggerMetrics::CATALOG))],
+            'trigger.comparison' => ['nullable', Rule::in(TriggerMetrics::COMPARISONS)],
+            'trigger.limit_value' => 'nullable|numeric|between:-9999999999.99,9999999999.99',
             'trigger.busy_days' => 'sometimes|in:any,only,skip',
             'trigger.starts_at' => 'nullable|date_format:Y-m-d',
             'trigger.ends_at' => 'nullable|date_format:Y-m-d',
@@ -45,5 +50,14 @@ class PreviewTriggerRequest extends FormRequest
             'trigger.store_ids' => 'nullable|array',
             'trigger.store_ids.*' => 'string|max:50',
         ];
+    }
+
+    public function withValidator($validator): void
+    {
+        $validator->after(function ($validator) {
+            foreach (ReplaceTriggersRequest::limitErrors((array) $this->input('trigger', [])) as $field => $message) {
+                $validator->errors()->add("trigger.$field", $message);
+            }
+        });
     }
 }

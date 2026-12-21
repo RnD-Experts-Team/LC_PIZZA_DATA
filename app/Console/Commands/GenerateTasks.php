@@ -14,6 +14,7 @@ use App\Models\PerfectDay\TaskTrigger;
 use App\Models\Store;
 use App\Models\UserStoreRole;
 use App\Services\DataEntry\ScheduleEvaluationService;
+use App\Services\PerfectDay\TriggerMetrics;
 use App\Services\PerfectDay\OperationsExportClient;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
@@ -38,7 +39,7 @@ class GenerateTasks extends Command
 
     /** follow_up and report_it are created by the API; sensor_out_of_range comes later. */
     private const TYPES = [
-        'calendar', 'store_open', 'store_close', 'shift_start', 'shift_end', 'clock_out', 'birthday', 'pos_ready', 'deposit_day',
+        'calendar', 'store_open', 'store_close', 'shift_start', 'shift_end', 'clock_out', 'birthday', 'pos_ready', 'pos_limit', 'deposit_day',
         'interval', 'order_delivery', 'supplier_cutoff',
     ];
 
@@ -200,6 +201,7 @@ class GenerateTasks extends Command
                     'store_open', 'store_close' => $this->storeHours($store, $trigger, $day),
                     'birthday' => $this->birthdays($store, $trigger, $day, $zone),
                     'pos_ready' => $index === 0 ? $this->posReady($store, $trigger, $day) : null,
+                    'pos_limit' => $index === 0 ? $this->posLimit($store, $trigger, $day) : null,
                     'deposit_day' => ($this->depositDays[$store->store_number] ?? null) === $day->isoWeekday()
                         ? $this->calendar($store, $trigger, $day, $zone)
                         : null,
@@ -454,6 +456,40 @@ class GenerateTasks extends Command
         ]);
     }
 
+    /**
+     * Like pos_ready, once yesterday's daily summary has landed: a task only when yesterday's number missed
+     * the trigger's limit. Not landed yet: try again next run. Landed but no number (no sales, no portal
+     * orders): nothing. Keyed by metric and day, so saving the triggers again never makes a second one.
+     */
+    private function posLimit(Store $store, TaskTrigger $trigger, Carbon $today): void
+    {
+        if ($trigger->metric === null || $trigger->comparison === null || $trigger->limit_value === null) {
+            return;
+        }
+
+        $yesterday = $today->copy()->subDay()->toDateString();
+        $values = app(TriggerMetrics::class)->values($store->store_number, $trigger->metric, [$yesterday]);
+
+        if (! array_key_exists($yesterday, $values) || $values[$yesterday] === null
+            || ! TriggerMetrics::missed($values[$yesterday], $trigger->comparison, (float) $trigger->limit_value)) {
+            return;
+        }
+
+        $this->queue($store, $trigger, [
+            'source_type' => 'pos_limit',
+            'source_ref' => $yesterday,
+            'key' => "pos_limit:{$trigger->metric}:{$yesterday}",
+            'event' => $this->now->copy(),
+            'date' => $today->toDateString(),
+            'limit' => [
+                'limit_metric' => $trigger->metric,
+                'limit_comparison' => $trigger->comparison,
+                'limit_value' => (float) $trigger->limit_value,
+                'limit_actual' => $values[$yesterday],
+            ],
+        ]);
+    }
+
     private function shiftRows(
         ScheduleEvaluationService $schedule,
         Store $store,
@@ -553,6 +589,8 @@ class GenerateTasks extends Command
                 'appears_at' => $appears->format('Y-m-d H:i:s'),
                 'due_at' => $due->format('Y-m-d H:i:s'),
                 'late_at' => $late?->format('Y-m-d H:i:s'),
+                // What a pos_limit task was made with; every row carries the keys so a chunk inserts as one.
+                ...($o['limit'] ?? ['limit_metric' => null, 'limit_comparison' => null, 'limit_value' => null, 'limit_actual' => null]),
                 'status' => 'open',
                 'created_at' => $this->now->format('Y-m-d H:i:s'),
                 'updated_at' => $this->now->format('Y-m-d H:i:s'),

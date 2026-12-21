@@ -247,9 +247,9 @@ trait BuildsBusinessReports
         $end = CarbonImmutable::parse($input['end_date'])->startOfDay();
         $stores = $this->businessStores($input['stores'], $start, $end);
 
-        // "v2": percentages went from 2 to 3 decimals; older cached answers are not reused.
+        // "v3": debriefs gained `ratings` (v2: percentages went to 3 decimals); older cached answers are not reused.
         $key = sprintf(
-            'business:v2:%s:%s:%s:%s',
+            'business:v3:%s:%s:%s:%s',
             $section,
             md5(implode(',', $stores)),
             $start->toDateString(),

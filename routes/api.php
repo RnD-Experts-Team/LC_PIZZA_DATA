@@ -26,6 +26,8 @@ use App\Http\Controllers\API\PerfectDay\{
     ApprovalController,
     BusyDayController,
     CashSettingsController,
+    EmployeeRatingsController,
+    HandoverController,
     OversightController,
     StoreTaskController,
     SupplierScheduleController,
@@ -131,6 +133,13 @@ Route::prefix('engine')->middleware(['throttle:api', 'auth.token.store'])->group
     Route::post('stores/{store_id}/tasks/{instance}/reopen', [StoreTaskController::class, 'reopen'])->whereNumber('instance');
     Route::post('stores/{store_id}/tasks/{instance}/cancel', [StoreTaskController::class, 'cancel'])->whereNumber('instance');
     Route::post('stores/{store_id}/tasks/{instance}/snooze', [StoreTaskController::class, 'snooze'])->whereNumber('instance');
+    // Leave a task: a manager leaves one for the next person, the whole store or one manager.
+    Route::get('stores/{store_id}/handovers', [HandoverController::class, 'index']);
+    Route::post('stores/{store_id}/handovers', [HandoverController::class, 'store'])->middleware('throttle:api-upload');
+    Route::patch('stores/{store_id}/handovers/{instance}', [HandoverController::class, 'update'])->whereNumber('instance');
+    Route::delete('stores/{store_id}/handovers/{instance}', [HandoverController::class, 'destroy'])->whereNumber('instance');
+    // An employee's shift ratings and employee notes, for their profile.
+    Route::get('stores/{store_id}/employees/{employee}/ratings', [EmployeeRatingsController::class, 'index'])->whereNumber('employee');
     Route::get('stores/{store_id}/cash-settings', [CashSettingsController::class, 'show']);
     Route::get('stores/{store_id}/supplier-schedules', [SupplierScheduleController::class, 'show']);
 
@@ -153,6 +162,7 @@ Route::prefix('engine')->middleware(['throttle:api', 'auth.token.store'])->group
     Route::get('task-templates/{id}/triggers', [TaskTriggerController::class, 'index'])->whereNumber('id');
     Route::put('task-templates/{id}/triggers', [TaskTriggerController::class, 'replace'])->whereNumber('id');
     Route::post('task-templates/{id}/triggers/preview', [TaskTriggerController::class, 'preview'])->whereNumber('id');
+    Route::get('trigger-metrics', [TaskTriggerController::class, 'metrics']);
     Route::get('busy-days', [BusyDayController::class, 'index']);
     Route::post('busy-days', [BusyDayController::class, 'store']);
     Route::delete('busy-days/{id}', [BusyDayController::class, 'destroy'])->whereNumber('id');

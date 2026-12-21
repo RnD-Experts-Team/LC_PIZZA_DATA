@@ -12,6 +12,7 @@ use App\Models\PerfectDay\TaskTrigger;
 use App\Models\PerfectDay\TaskTriggerWeekDay;
 use App\Models\Store;
 use App\Services\PerfectDay\OperationsExportClient;
+use App\Services\PerfectDay\TriggerMetrics;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Arr;
@@ -27,7 +28,7 @@ class TaskTriggerController extends Controller
     private const FIELDS = [
         'type', 'offset_minutes', 'appear_before_minutes', 'late_after_minutes', 'frequency_type', 'interval',
         'month_day', 'week_of_month', 'week_day', 'year_month', 'due_time', 'due_day_offset', 'due_zone',
-        'repeat_minutes', 'supplier', 'busy_days', 'starts_at', 'ends_at', 'is_active',
+        'repeat_minutes', 'supplier', 'metric', 'comparison', 'limit_value', 'busy_days', 'starts_at', 'ends_at', 'is_active',
     ];
 
     /** GET /engine/task-templates/{id}/triggers */
@@ -169,7 +170,7 @@ class TaskTriggerController extends Controller
 
         $alreadySaid = array_intersect(array_column($warnings, 'code'), ['no_hours', 'no_deposit_weekday', 'no_supplier_schedule', 'inactive', 'store_not_in_trigger']) !== [];
 
-        if ($occurrences === [] && ! $alreadySaid && ! in_array($type, ['follow_up', 'report_it', 'sensor_out_of_range', 'pos_ready', 'clock_out', 'shift_start', 'shift_end', 'order_delivery', 'birthday'], true)) {
+        if ($occurrences === [] && ! $alreadySaid && ! in_array($type, ['follow_up', 'report_it', 'sensor_out_of_range', 'pos_ready', 'pos_limit', 'clock_out', 'shift_start', 'shift_end', 'order_delivery', 'birthday'], true)) {
             $warnings[] = ['code' => 'nothing_ahead', 'message' => "Nothing is made at {$store->store_number} in the next {$days} days with these settings."];
         }
 
@@ -186,7 +187,7 @@ class TaskTriggerController extends Controller
             'depends_on' => $this->dependsOn($trigger, $store, $rows),
             'occurrences' => $occurrences,
             'warnings' => $warnings,
-        ]);
+        ] + ($type === 'pos_limit' ? ['limit_history' => $this->limitHistory($trigger, $store, $from)] : []));
     }
 
     /** An instant as the preview shows it: UTC, store time and Damascus time, with short labels. @return array<string, string> */
@@ -223,6 +224,7 @@ class TaskTriggerController extends Controller
             'clock_out' => 'Each time an employee clocks out'.$this->offset($t->offset_minutes, 'the clock-out'),
             'birthday' => "On each active employee's birthday",
             'pos_ready' => 'Once a day, when yesterday\'s Gateway data arrives',
+            'pos_limit' => 'Every morning when yesterday\'s data arrives: a task if '.$this->limitPhrase($t),
             'deposit_day' => 'Every week on the store\'s bank deposit day'.($store->cashSettings?->deposit_weekday ? ' ('.self::DAYS[$store->cashSettings->deposit_weekday].', from its cash settings)' : ' (set in its cash settings)'),
             'order_delivery' => 'For every order delivered to the store (Altametrics orders), due at closing on the delivery day'.(filled($t->supplier) ? ", only {$t->supplier}" : ''),
             'supplier_cutoff' => $this->duration(abs((int) $t->offset_minutes)).' before the store\'s '.$this->familyLabel($t->supplier).' order deadline (its supplier schedule)',
@@ -255,6 +257,62 @@ class TaskTriggerController extends Controller
             : ($t->late_after_minutes === 0 ? ' Late as soon as it is due.' : ' Late '.$this->duration((int) $t->late_after_minutes).' after.');
 
         return $sentence;
+    }
+
+    /** "Over/short is beyond ±$5.00", "Waste % of sales is above 2%". */
+    private function limitPhrase(TaskTrigger $t): string
+    {
+        if ($t->metric === null || $t->limit_value === null) {
+            return 'its number missed its limit';
+        }
+
+        $limit = $this->limitAmount($t->metric, (float) $t->limit_value);
+
+        return TriggerMetrics::label($t->metric).' is '.match ($t->comparison) {
+            'below' => "below {$limit}",
+            'either_way' => "beyond ±{$limit}",
+            default => "above {$limit}",
+        };
+    }
+
+    private function limitAmount(string $metric, float $value): string
+    {
+        $plain = rtrim(rtrim(number_format(abs($value), 2, '.', ','), '0'), '.');
+
+        return match (TriggerMetrics::unit($metric)) {
+            'money' => ($value < 0 ? '-' : '').'$'.number_format(abs($value), 2, '.', ','),
+            'percent' => ($value < 0 ? '-' : '').$plain.'%',
+            default => ($value < 0 ? '-' : '').$plain,
+        };
+    }
+
+    /**
+     * The last 7 days before the preview day at the store, newest first: each day's number and whether it
+     * would have made a task. A day whose data has not landed has no value.
+     *
+     * @return array<int, array{business_date: string, value: ?float, missed: bool}>
+     */
+    private function limitHistory(TaskTrigger $t, Store $store, Carbon $from): array
+    {
+        $dates = collect(range(1, 7))->map(fn (int $back) => $from->copy()->subDays($back)->toDateString())->all();
+        $values = $t->metric === null ? [] : app(TriggerMetrics::class)->values($store->store_number, $t->metric, $dates);
+
+        return array_map(function (string $date) use ($t, $values) {
+            $value = $values[$date] ?? null;
+
+            return [
+                'business_date' => $date,
+                'value' => $value,
+                'missed' => $value !== null && $t->comparison !== null && $t->limit_value !== null
+                    && TriggerMetrics::missed($value, $t->comparison, (float) $t->limit_value),
+            ];
+        }, $dates);
+    }
+
+    /** GET /engine/trigger-metrics: the numbers a pos_limit trigger can check. */
+    public function metrics(TriggerMetrics $metrics): JsonResponse
+    {
+        return response()->json(['metrics' => $metrics->catalog()]);
     }
 
     private function calendarWhen(TaskTrigger $t): string
@@ -338,6 +396,7 @@ class TaskTriggerController extends Controller
             'clock_out' => ['source' => 'One task per clock-out in OperationsPizza, read every minute (the last 6 hours).', 'examples' => $examples],
             'birthday' => ['source' => 'Each active employee of the store with a birth date (Hiring).', 'examples' => $examples],
             'pos_ready' => ['source' => 'Yesterday\'s Gateway data for the store: the task appears the minute it arrives.', 'examples' => []],
+            'pos_limit' => ['source' => 'Yesterday\'s numbers for the store (daily store summary, waste): checked the minute they arrive. A task only when the number missed its limit.', 'examples' => []],
             'store_open', 'store_close', 'interval' => ['source' => 'The store\'s opening hours (pizzasys), at the same local time all year.', 'examples' => []],
             'deposit_day' => ['source' => 'The store\'s bank deposit weekday (cash settings).', 'examples' => []],
             'order_delivery' => ['source' => 'The orders imported from Altametrics, one task per order on its delivery date.', 'examples' => $examples],
@@ -370,6 +429,9 @@ class TaskTriggerController extends Controller
             'due_zone' => $t->due_zone,
             'repeat_minutes' => $t->repeat_minutes,
             'supplier' => $t->supplier,
+            'metric' => $t->metric,
+            'comparison' => $t->comparison,
+            'limit_value' => $t->limit_value,
             'busy_days' => $t->busy_days,
             'starts_at' => $t->starts_at->toDateString(),
             'ends_at' => $t->ends_at?->toDateString(),
