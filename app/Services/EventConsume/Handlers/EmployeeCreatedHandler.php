@@ -31,8 +31,9 @@ class EmployeeCreatedHandler implements EventHandlerInterface
         }
 
         $active = $this->resolveActiveFromLatestStatus($event, $employeePayload);
+        $birthDate = $this->birthDate(data_get($employeePayload, 'obsession'));
 
-        DB::transaction(function () use ($id, $firstName, $middleName, $lastName, $storeNumber, $active) {
+        DB::transaction(function () use ($id, $firstName, $middleName, $lastName, $storeNumber, $active, $birthDate) {
             Employee::query()->updateOrCreate(
                 ['id' => $id],
                 [
@@ -41,6 +42,7 @@ class EmployeeCreatedHandler implements EventHandlerInterface
                     'last_name' => $lastName,
                     'store_id' => $storeNumber,
                     'active' => $active,
+                    'birth_date' => $birthDate,
                 ]
             );
         });
@@ -156,6 +158,23 @@ class EmployeeCreatedHandler implements EventHandlerInterface
         }
 
         return null;
+    }
+
+    /**
+     * The date part of obsession.birth_date. Hiring casts it to a date, so it
+     * arrives as an ISO datetime ("1995-04-02T00:00:00.000000Z"); the first ten
+     * characters are the calendar date it was entered as, with no timezone
+     * shift applied.
+     */
+    private function birthDate(mixed $obsession): ?string
+    {
+        $value = is_array($obsession) ? $this->stringOrNull(data_get($obsession, 'birth_date')) : null;
+
+        if ($value === null || preg_match('/^\d{4}-\d{2}-\d{2}/', $value) !== 1) {
+            return null;
+        }
+
+        return substr($value, 0, 10);
     }
 
     private function stringOrNull(mixed $value): ?string

@@ -3,8 +3,6 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
-use App\Models\KeyStoreRule;
-use App\Services\DataEntry\ScheduleEvaluationService;
 use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -15,29 +13,29 @@ use Illuminate\Validation\ValidationException;
  * GET /api/calendar/feed?stores=03795-00001[,…]&from=YYYY-MM-DD&to=YYYY-MM-DD[&group=day]
  *
  * `group=day` (year view, all-stores grid): instead of `events`, `days` — each
- * store's due keys per day as done / pending / overdue — for up to 371 days.
+ * store's Perfect Day tasks per day as done / pending / overdue / missed — for up to 371 days.
  * Sales and goals are `info`, so they are not counted (and not read).
  *
  * Data's part of the unified calendar (calendar-feed/v1):
- *   entry_day_summary  per store and day — the keys due that day, as counts
+ *   entry_day_summary  per store and day — the Perfect Day tasks of that day, as counts
  *   weekly_goal        per goal and week
  *   daily_sales        per store and day — sales and customers against the
  *                      SAME WEEKDAY 364 days earlier (as DSPR compares), future
  *                      days included so the manager sees last year's number
  *
- * Which keys are due comes from ScheduleEvaluationService, unchanged — the same
- * rules the data-entry screen uses — but everything it needs is read in three
- * queries for all stores and days at once (asking DueKeyResolverService day by
- * day took ~10 queries per store and day: 15 s for every store over a month).
- * A `role_each` key counts everyone who holds the role in the store, whoever
- * is looking. Sales are `royalty_obligation`, the number DSPR shows as "Sales".
+ * The tasks are the `task_instances` rows of the store-local business date (the
+ * generator makes them for today and tomorrow, so a later day has none yet), read
+ * in one grouped query for all stores and days. An each_manager task counts once
+ * per manager, whoever is looking. done = done; open = pending, or overdue once
+ * its due time has passed; missed = missed; skipped and cancelled are not counted.
+ * Sales are `royalty_obligation`, the number DSPR shows as "Sales".
  *
  * Who may see which stores is pizzasys's decision: the auth middleware forwards
  * the query string and the rule for this route reads `stores` from it (policy
  * "all"). Stores here are plain strings with no table to check against, so an
  * unknown number simply returns nothing.
  *
- * Times are UTC. Never sent: the entered values themselves, attachments.
+ * Times are UTC. Never sent: the answers themselves, proofs.
  */
 class CalendarFeedController extends Controller
 {
@@ -53,10 +51,6 @@ class CalendarFeedController extends Controller
 
     /** 52 weeks: the same weekday last year. */
     private const LAST_YEAR_DAYS = 364;
-
-    public function __construct(private readonly ScheduleEvaluationService $schedule)
-    {
-    }
 
     public function __invoke(Request $request): JsonResponse
     {
@@ -140,97 +134,37 @@ class CalendarFeedController extends Controller
     /** @return array<int, array<string, mixed>> */
     private function entries(array $stores, Carbon $from, Carbon $to): array
     {
-        // 1. Each active key's rule in these stores — the first one per key and
-        //    store, as the data-entry screen takes it. "Any day this month" keys
-        //    are left out: they would repeat one key on every day of the month.
-        $rules = KeyStoreRule::query()
-            ->whereIn('store_id', $stores)
-            ->whereIn('key_id', fn ($q) => $q->select('id')->from('entered_keys')->where('is_active', true))
-            ->orderBy('id')
-            ->get()
-            ->unique(fn ($r) => $r->store_id . '|' . $r->key_id)
-            ->reject(fn ($r) => $this->schedule->isMonthlyAnyDayRule($r))
-            ->groupBy('store_id');
+        // Tasks per store, day and status. An open task is overdue once its due time
+        // (UTC) has passed; skipped and cancelled ones are not counted.
+        $now = Carbon::now('UTC')->format('Y-m-d H:i:s');
+        $counts = [];
 
-        if ($rules->isEmpty()) {
-            return [];
-        }
-
-        // 2. Who filled what: "store|key|date" => user ids. Mistaken values do not
-        //    count. Streamed into a plain array: a year of every store is a lot of rows.
-        $filled = [];
-        foreach (DB::table('entered_key_values')
+        foreach (DB::table('task_instances')
             ->whereIn('store_id', $stores)
-            ->whereBetween('entry_date', [$from->toDateString(), $to->toDateString()])
-            ->where('is_mistaken', false)
-            ->select(['store_id', 'key_id', 'entry_date', 'user_id'])
-            ->cursor() as $v) {
-            $who = &$filled[$v->store_id . '|' . $v->key_id . '|' . substr((string) $v->entry_date, 0, 10)];
-            $who ??= [];
-            if ($v->user_id !== null) {
-                $who[(int) $v->user_id] = (int) $v->user_id;
+            ->whereBetween('business_date', [$from->toDateString(), $to->toDateString()])
+            ->whereIn('status', ['open', 'done', 'missed'])
+            ->groupBy('store_id', 'business_date', 'status')
+            ->selectRaw('store_id, business_date, status, COUNT(*) as n, SUM(CASE WHEN due_at <= ? THEN 1 ELSE 0 END) as late', [$now])
+            ->get() as $row) {
+            $day = &$counts[$row->store_id][substr((string) $row->business_date, 0, 10)];
+            $day ??= ['done' => 0, 'pending' => 0, 'overdue' => 0, 'missed' => 0];
+
+            if ($row->status === 'open') {
+                $day['overdue'] += (int) $row->late;
+                $day['pending'] += (int) $row->n - (int) $row->late;
+            } else {
+                $day[$row->status] += (int) $row->n;
             }
-            unset($who);
+            unset($day);
         }
 
-        // 3. For `role_each` keys: everyone active with the role, per store — "store|role" => user ids.
-        $holders = $rules->flatten()->contains('fill_mode', 'role_each')
-            ? DB::table('user_store_roles')
-                ->join('users', 'users.id', '=', 'user_store_roles.user_id')
-                ->whereIn('user_store_roles.store_id', $stores)
-                ->where('user_store_roles.active', true)
-                ->distinct()
-                ->get(['user_store_roles.store_id', 'user_store_roles.role_name', 'user_store_roles.user_id'])
-                ->groupBy(fn ($r) => $r->store_id . '|' . $r->role_name)
-                ->map(fn ($rows) => $rows->pluck('user_id')->map(fn ($id) => (int) $id)->all())
-            : collect();
-
-        // "Is it due on this day?" depends only on the rule's schedule, and most
-        // stores share the same schedule for a key — so each schedule is asked
-        // once per day, not once per store (a year of every store: ~200k → ~5k).
-        $shape = fn (KeyStoreRule $r) => implode('|', [
-            $r->frequency_type, $r->interval, json_encode($r->week_days), $r->month_day, $r->week_of_month,
-            $r->week_day, $r->year_month, $r->starts_at?->toDateString(), $r->ends_at?->toDateString(),
-        ]);
-        $shapes = []; // rule (object id) => its schedule
-        $dueCache = []; // schedule => date => due?
-        $isDue = function (KeyStoreRule $rule, Carbon $day, string $date) use (&$shapes, &$dueCache, $shape) {
-            $key = $shapes[spl_object_id($rule)] ??= $shape($rule);
-
-            return $dueCache[$key][$date] ??= $this->schedule->isDueOnDate($rule, $day);
-        };
-
-        $today = Carbon::now('UTC')->toDateString();
         $events = [];
 
         foreach ($stores as $store) {
             for ($day = $from->copy(); $day->lte($to); $day->addDay()) {
                 $date = $day->toDateString();
-                $late = $date < $today;
-                $counts = ['done' => 0, 'pending' => 0, 'overdue' => 0];
-
-                foreach ($rules->get($store, []) as $rule) {
-                    if (! $isDue($rule, $day, $date)) {
-                        continue;
-                    }
-
-                    $who = $filled["{$store}|{$rule->key_id}|{$date}"] ?? null;
-
-                    if ($rule->fill_mode === 'store_once') {
-                        $counts[$who !== null ? 'done' : ($late ? 'overdue' : 'pending')]++;
-                        continue;
-                    }
-
-                    // role_each: one item per person who holds one of the roles.
-                    $required = collect($rule->role_names ?? [])
-                        ->flatMap(fn ($role) => $holders->get("{$store}|{$role}", []))
-                        ->unique();
-                    foreach ($required as $userId) {
-                        $counts[in_array($userId, $who ?? [], true) ? 'done' : ($late ? 'overdue' : 'pending')]++;
-                    }
-                }
-
-                $total = array_sum($counts);
+                $dayCounts = $counts[$store][$date] ?? null;
+                $total = $dayCounts === null ? 0 : array_sum($dayCounts);
                 if ($total === 0) {
                     continue;
                 }
@@ -240,13 +174,15 @@ class CalendarFeedController extends Controller
                     type: 'entry_day_summary',
                     layer: 'data',
                     store: $store,
-                    title: "Data {$counts['done']}/{$total}" . ($counts['overdue'] ? " · {$counts['overdue']} overdue" : ''),
+                    title: "Your Perfect Day {$dayCounts['done']}/{$total}"
+                        . ($dayCounts['overdue'] ? " · {$dayCounts['overdue']} overdue" : '')
+                        . ($dayCounts['missed'] ? " · {$dayCounts['missed']} missed" : ''),
                     date: $date,
                     dateEnd: null,
-                    status: $counts['overdue'] ? 'overdue' : ($counts['pending'] ? 'pending' : 'done'),
-                    link: '/data-entry?' . http_build_query(['store' => $store, 'date' => $date]),
+                    status: $dayCounts['overdue'] ? 'overdue' : ($dayCounts['missed'] ? 'missed' : ($dayCounts['pending'] ? 'pending' : 'done')),
+                    link: '/dashboard/perfect-day?' . http_build_query(['store' => $store, 'date' => $date]),
                     extra: [],
-                    counts: $counts + ['total' => $total],
+                    counts: $dayCounts + ['total' => $total],
                 );
             }
         }

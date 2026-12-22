@@ -10,11 +10,14 @@ use App\Models\Aggregation\DailyStoreSummary;
 use App\Models\Aggregation\HourlyStoreSummary;
 use App\Models\CleaningReview;
 use App\Models\CustomerService;
-use App\Models\EnteredKeyValue;
 use App\Models\GoToCall;
 use App\Models\HnrPlusItem;
 use App\Models\InventoryOrder;
 use App\Models\NonNegotiableReport;
+use App\Models\PerfectDay\TaskInstance;
+use App\Models\PerfectDay\TaskStep;
+use App\Models\PerfectDay\TaskTemplate;
+use App\Models\Store;
 use App\Models\TransferInOut;
 use App\Services\Analytics\EmployeeReportService;
 use App\Services\Database\DatabaseRouter;
@@ -118,6 +121,87 @@ trait BuildsBusinessReports
     }
 
     /**
+     * The "Money owed" reports of Perfect Day (the old form's history imported by
+     * tasks:import-money-owed, and the ones filed since) per store, newest first.
+     * Never kept for a day: a decision made in Perfect Day shows within minutes.
+     */
+    public function businessMoneyOwed(Request $request): JsonResponse
+    {
+        return $this->businessSection(
+            $request,
+            'money-owed',
+            fn (array $stores, CarbonImmutable $s, CarbonImmutable $e) => $this->buildBusinessMoneyOwed($stores, $s, $e),
+            self::BUSINESS_LIVE_TTL
+        );
+    }
+
+    /**
+     * The template's instances whose business date is in the range, cancelled
+     * ones never, with their current (non-mistaken) answers read by step slug.
+     * Every asked store is present, with an empty list when it has none.
+     */
+    private function buildBusinessMoneyOwed(array $stores, CarbonImmutable $start, CarbonImmutable $end): array
+    {
+        $template = TaskTemplate::withTrashed()->where('slug', 'report-money-owed')->first();
+        $stepSlugs = $template ? TaskStep::query()->where('template_id', $template->id)->pluck('slug', 'id') : collect();
+        $names = Store::query()->whereIn('store_number', $stores)->pluck('name', 'store_number');
+
+        $byStore = array_fill_keys($stores, []);
+
+        $instances = $template === null ? collect() : TaskInstance::query()
+            ->where('template_id', $template->id)
+            ->whereIn('store_id', $stores)
+            ->whereBetween('business_date', [$start->toDateString(), $end->toDateString()])
+            ->where('status', '!=', 'cancelled')
+            ->with([
+                'results' => fn ($q) => $q->where('is_mistaken', false),
+                'reportType',
+                'approval.decidedBy',
+                'approval.roles',
+                'createdBy',
+            ])
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->get();
+
+        foreach ($instances as $instance) {
+            $answers = $instance->results->keyBy(fn ($result) => $stepSlugs[$result->step_id] ?? '');
+            $approval = $instance->approval;
+
+            $byStore[$instance->store_id][] = [
+                'id' => $instance->id,
+                'form_id' => $instance->source_ref,
+                'store_number' => $instance->store_id,
+                'expense_date' => $answers->get('happened_on')?->value_date?->toDateString(),
+                'expense_description' => $answers->get('why')?->value_text,
+                'expenses_amount' => round((float) $answers->get('amount')?->value_number, 2),
+                'employee_full_name' => $instance->subject_name,
+                'employee_id' => $answers->get('employee')?->employee_id,
+                'type' => $instance->reportType?->label,
+                'status' => $instance->status,
+                'approval' => $approval ? [
+                    'status' => $approval->status,
+                    'roles' => $approval->roles->pluck('role_name')->all(),
+                    'decided_by' => $approval->decidedBy?->name,
+                    'decided_at' => $approval->decided_at?->toIso8601String(),
+                    'reason' => $approval->reason,
+                ] : null,
+                'reported_by' => $instance->createdBy?->name,
+                'note' => $instance->note,
+                'created_at' => $instance->created_at?->toIso8601String(),
+            ];
+        }
+
+        return [
+            'stores' => array_map(fn (string $store): array => [
+                'store_number' => $store,
+                'store_name' => $names[$store] ?? null,
+                'money_owed' => $byStore[$store],
+            ], $stores),
+        ];
+    }
+
+    /**
      * V1's Sales History for the loaded stores together: every week since the
      * first data (the picked range is ignored, as on V1), rolled up into
      * fiscal periods, quarters and years. It always runs to today, so it is
@@ -163,9 +247,9 @@ trait BuildsBusinessReports
         $end = CarbonImmutable::parse($input['end_date'])->startOfDay();
         $stores = $this->businessStores($input['stores'], $start, $end);
 
-        // "v2": percentages went from 2 to 3 decimals; older cached answers are not reused.
+        // "v3": debriefs gained `ratings` (v2: percentages went to 3 decimals); older cached answers are not reused.
         $key = sprintf(
-            'business:v2:%s:%s:%s:%s',
+            'business:v3:%s:%s:%s:%s',
             $section,
             md5(implode(',', $stores)),
             $start->toDateString(),
@@ -406,27 +490,28 @@ trait BuildsBusinessReports
 
     /**
      * Labor cost per store and BUSINESS day: the latest non-mistaken entry per
-     * store/entry day (laborValueSumForRange's rule), key 23 before the cutoff
-     * and key 28 after it — key 28 is entered the day after, so its business
-     * day is entry_date - 1.
+     * store/task day (laborValueSumForRange's rule), `todays_labor_cost` before
+     * the cutoff and `yesterdays_labor_cost` after it — that step is answered the
+     * day after, so its business day is the task's business_date - 1.
      */
     private function businessLaborByStoreDate(array $stores, CarbonImmutable $start, CarbonImmutable $end): array
     {
-        $rows = EnteredKeyValue::query()->toBase()
-            ->whereIn('id', function ($q) use ($stores, $start, $end) {
-                $q->from('entered_key_values')
-                    ->selectRaw('MAX(id)')
-                    ->whereIn('store_id', $stores)
-                    ->where('is_mistaken', false);
-                $this->applyLaborKeySegments($q, $start, $end);
-                $q->groupBy('store_id', 'entry_date');
-            })
-            ->get(['store_id', 'entry_date', 'key_id', 'value_number']);
+        $latest = $this->taskAnswers(self::LABOR_TEMPLATE)
+            ->selectRaw('MAX(r.id)')
+            ->whereIn('i.store_id', $stores);
+        $this->applyLaborKeySegments($latest, $start, $end);
+        $latest->groupBy('i.store_id', 'i.business_date');
+
+        $rows = DB::table('task_step_results as r')
+            ->join('task_instances as i', 'i.id', '=', 'r.instance_id')
+            ->join('task_steps as s', 's.id', '=', 'r.step_id')
+            ->whereIn('r.id', $latest)
+            ->get(['i.store_id', 'i.business_date', 's.slug as step', 'r.value_number']);
 
         $out = [];
         foreach ($rows as $row) {
-            $entry = CarbonImmutable::parse($row->entry_date);
-            $date = ((int) $row->key_id === self::LABOR_YESTERDAY_KEY_ID ? $entry->subDay() : $entry)->toDateString();
+            $entry = CarbonImmutable::parse($row->business_date);
+            $date = ($row->step === self::LABOR_YESTERDAY_STEP ? $entry->subDay() : $entry)->toDateString();
             $out[(string) $row->store_id][$date] = ($out[(string) $row->store_id][$date] ?? 0) + (float) $row->value_number;
         }
 

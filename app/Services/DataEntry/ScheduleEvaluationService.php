@@ -2,14 +2,14 @@
 
 namespace App\Services\DataEntry;
 
-use App\Models\KeyStoreRule;
+use App\Models\PerfectDay\TaskTrigger;
 use Carbon\Carbon;
 
 class ScheduleEvaluationService
 {
 
 
-    public function inWindow(KeyStoreRule $rule, Carbon $date): bool
+    public function inWindow(TaskTrigger $rule, Carbon $date): bool
     {
         $d = $date->copy()->startOfDay();
 
@@ -19,7 +19,7 @@ class ScheduleEvaluationService
         return true;
     }
 
-    public function isDueOnDate(KeyStoreRule $rule, Carbon $date): bool
+    public function isDueOnDate(TaskTrigger $rule, Carbon $date): bool
     {
         if (!$this->inWindow($rule, $date)) return false;
 
@@ -32,37 +32,13 @@ class ScheduleEvaluationService
         };
     }
 
-    /**
-     * For "monthly any day" rules, being "due" is "the rule applies in this month",
-     * and "missing" is determined by checking whether a value exists in that month.
-     * (Handled in Due resolver service.)
-     */
-    public function isMonthlyAnyDayRule(KeyStoreRule $rule): bool
-    {
-        return $rule->frequency_type === 'monthly'
-            && is_null($rule->month_day)
-            && (is_null($rule->week_of_month) || is_null($rule->week_day));
-    }
-
-    public function monthlyIsApplicableThisMonth(KeyStoreRule $rule, Carbon $date): bool
-    {
-        if ($rule->frequency_type !== 'monthly') return false;
-        if (!$this->inWindow($rule, $date)) return false;
-
-        $startMonth = $rule->starts_at->copy()->startOfMonth();
-        $curMonth = $date->copy()->startOfMonth();
-        $months = $startMonth->diffInMonths($curMonth);
-
-        return ($months % max(1, (int)$rule->interval)) === 0;
-    }
-
-    private function dailyDue(KeyStoreRule $rule, Carbon $date): bool
+    private function dailyDue(TaskTrigger $rule, Carbon $date): bool
     {
         $diffDays = $rule->starts_at->copy()->startOfDay()->diffInDays($date->copy()->startOfDay());
         return ($diffDays % max(1, (int)$rule->interval)) === 0;
     }
 
-    private function weeklyDue(KeyStoreRule $rule, Carbon $date): bool
+    private function weeklyDue(TaskTrigger $rule, Carbon $date): bool
     {
         $weekDays = $rule->week_days ?? [];
         if (empty($weekDays)) return false;
@@ -79,7 +55,7 @@ class ScheduleEvaluationService
         return ($weeks % max(1, (int)$rule->interval)) === 0;
     }
 
-    private function monthlyDueFixedOrNth(KeyStoreRule $rule, Carbon $date): bool
+    private function monthlyDueFixedOrNth(TaskTrigger $rule, Carbon $date): bool
     {
         // interval months
         $startMonth = $rule->starts_at->copy()->startOfMonth();
@@ -116,7 +92,7 @@ class ScheduleEvaluationService
         return false;
     }
 
-    private function yearlyDue(KeyStoreRule $rule, Carbon $date): bool
+    private function yearlyDue(TaskTrigger $rule, Carbon $date): bool
     {
         if (is_null($rule->year_month) || is_null($rule->month_day)) return false;
 

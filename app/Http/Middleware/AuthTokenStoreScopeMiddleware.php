@@ -181,7 +181,7 @@ class AuthTokenStoreScopeMiddleware
         if ($request->isJson()) {
             $body = (array) ($request->json()->all() ?? []);
         } elseif (!$request->isMethod('GET')) {
-            $body = (array) ($request->except(['entities', 'file', 'files']) ?? []);
+            $body = (array) ($request->except(['entities', 'file', 'files', 'proofs', 'attachments']) ?? []);
         }
 
         // Add any request headers you want authz to inspect here

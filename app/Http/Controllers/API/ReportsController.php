@@ -22,7 +22,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 use App\Models\Aggregation\DailyStoreSummary;
 use App\Models\GoalMetric;
-use App\Models\EnteredKeyValue;
 use App\Models\NonNegotiableReport;
 use App\Models\GoToCall;
 use App\Models\TransferInOut;
@@ -83,11 +82,14 @@ class ReportsController extends Controller
         '02',
     ];
 
-    private const LABOR_ENTERED_KEY_ID = 23;
-    // Starting 2026-07-07, labor is entered a day late under key 28 ("Yesterday's
-    // Labor Cost"): the entry dated D holds the labor cost for business date D-1.
-    // So a business date on/after the cutoff pulls key 28 from entry_date = date+1.
-    private const LABOR_YESTERDAY_KEY_ID = 28;
+    // Labor is a Perfect Day answer: template `labor-and-hours`, step `todays_labor_cost`
+    // (old key 23). Starting 2026-07-07, labor is entered a day late under step
+    // `yesterdays_labor_cost` (old key 28): the task of business date D holds the labor
+    // cost for business date D-1. So a business date on/after the cutoff pulls that
+    // step from the task dated date+1.
+    private const LABOR_TEMPLATE = 'labor-and-hours';
+    private const LABOR_ENTERED_STEP = 'todays_labor_cost';
+    private const LABOR_YESTERDAY_STEP = 'yesterdays_labor_cost';
     private const LABOR_YESTERDAY_KEY_CUTOFF = '2026-07-07';
     private const IN_STORE_BUCKET = OrderBuckets::IN_STORE;
 
@@ -235,10 +237,14 @@ class ReportsController extends Controller
      */
     private const LABOR_SCORE_CUTOFF = '2026-09-08';
 
-    /** entered_keys ids feeding the score. */
-    private const SCORE_KEY_NORMAL_HOURS = 25;
-    private const SCORE_KEY_OVERTIME_HOURS = 26;
-    private const SCORE_KEY_ITEMS_OFF = 27;
+    /** Perfect Day answers feeding the score: [template slug, step slug] (old keys 25, 26, 27). */
+    private const SCORE_NORMAL_HOURS = ['labor-and-hours', 'normal_hours'];
+    private const SCORE_OVERTIME_HOURS = ['labor-and-hours', 'overtime_hours'];
+    /** Before the "Item turned off" reports: the retired daily count (old key 27). */
+    private const SCORE_ITEMS_OFF = ['money-owed-turned-off', 'items_turned_off'];
+
+    /** Since the daily count was retired, every "Item turned off" report is one item. */
+    private const ITEMS_OFF_REPORT = 'report-item-turned-off';
 
     /** Maximum points per category (sum = 100). */
     private const SCORE_MAX = [
@@ -2685,7 +2691,7 @@ class ReportsController extends Controller
             $w = $weekToDateDayCount / 7;
         }
 
-        $actOt = $this->enteredKeyValueLatest($store, self::SCORE_KEY_OVERTIME_HOURS, $weekStart, $day);
+        $actOt = $this->taskAnswerLatest($store, self::SCORE_OVERTIME_HOURS, $weekStart, $day);
 
         if ($day->toDateString() >= self::LABOR_SCORE_CUTOFF) {
             // --- Labor formula (replaces Normal Hours; percent-of-sales, no sales-flex) ---
@@ -2731,7 +2737,7 @@ class ReportsController extends Controller
             ];
         }
 
-        $actNormal = $this->enteredKeyValueLatest($store, self::SCORE_KEY_NORMAL_HOURS, $weekStart, $day);
+        $actNormal = $this->taskAnswerLatest($store, self::SCORE_NORMAL_HOURS, $weekStart, $day);
 
         if ($day->toDateString() >= self::NORMAL_HOURS_NEW_CUTOFF) {
             // --- New formula (floor/ceil) ---
@@ -3111,13 +3117,13 @@ class ReportsController extends Controller
     }
 
     /**
-     * Items-turned-off category (max 7.5): sum of entered-key 27 over the
-     * range. 0 => full, 1 => lose 3.5, 2+ => zero.
+     * Items-turned-off category (max 7.5): the items turned off over the range
+     * (itemsTurnedOffForRange). 0 => full, 1 => lose 3.5, 2+ => zero.
      */
     private function scoreItemsTurnedOff(string $store, CarbonImmutable $start, CarbonImmutable $end): array
     {
         $max = self::SCORE_MAX['items_turned_off'];
-        $sum = $this->enteredKeyValueSumForRange($store, self::SCORE_KEY_ITEMS_OFF, $start, $end);
+        $sum = $this->itemsTurnedOffForRange($store, $start, $end);
 
         if ($sum <= 0) {
             $score = (float) $max;
@@ -3231,23 +3237,41 @@ class ReportsController extends Controller
         return null;
     }
 
-    /** Latest entered-key value for a store within the range (0 if none). */
-    private function enteredKeyValueLatest(
+    /**
+     * The current (not mistaken) Perfect Day answers of one template, optionally of
+     * one step: results joined to their step, template and task instance, so
+     * i.store_id / i.business_date / r.value_number are there to filter and read.
+     * The task's business date is the old entry date.
+     */
+    private function taskAnswers(string $template, ?string $step = null): Builder
+    {
+        return DB::table('task_step_results as r')
+            ->join('task_instances as i', 'i.id', '=', 'r.instance_id')
+            ->join('task_steps as s', 's.id', '=', 'r.step_id')
+            ->join('task_templates as t', 't.id', '=', 's.template_id')
+            ->where('t.slug', $template)
+            ->when($step !== null, fn (Builder $q) => $q->where('s.slug', $step))
+            ->where('r.is_mistaken', false);
+    }
+
+    /**
+     * Latest answer of a [template slug, step slug] for a store within the range
+     * (0 if none): the newest business date, then the newest result.
+     */
+    private function taskAnswerLatest(
         string $store,
-        int $keyId,
+        array $answer,
         CarbonImmutable $start,
         CarbonImmutable $end
     ): float {
-        $row = EnteredKeyValue::query()
-            ->where('store_id', $store)
-            ->where('key_id', $keyId)
-            ->whereBetween('entry_date', [$start->toDateString(), $end->toDateString()])
-            ->where('is_mistaken', false)
-            ->orderBy('entry_date', 'desc')
-            ->orderBy('id', 'desc')
-            ->first(['value_number']);
+        $value = $this->taskAnswers(...$answer)
+            ->where('i.store_id', $store)
+            ->whereBetween('i.business_date', [$start->toDateString(), $end->toDateString()])
+            ->orderByDesc('i.business_date')
+            ->orderByDesc('r.id')
+            ->value('r.value_number');
 
-        return $row !== null ? (float) $row->value_number : 0.0;
+        return (float) $value;
     }
 
     /** Per-day summary rows for HnR + portal daily means (memoized, one query). */
@@ -3789,34 +3813,46 @@ class ReportsController extends Controller
     }
 
     /**
-     * Sum of the latest entered-key value per day for a store within the range.
-     * Multiple users can fill the same key/day (fill_mode = role_each); only the
-     * latest entry per day counts, regardless of who filled it out.
+     * Items turned off per day, summed over the range: a day's "Item turned off" reports
+     * (one item each; cancelled and rejected ones do not count), or, for a day without any,
+     * the latest answer of the retired daily count (its history, old key 27).
      */
-    private function enteredKeyValueSumForRange(
-        string $store,
-        int $keyId,
-        CarbonImmutable $start,
-        CarbonImmutable $end
-    ): float {
-        return (float) EnteredKeyValue::query()
-            ->whereIn('id', function ($q) use ($store, $keyId, $start, $end) {
-                $q->from('entered_key_values')
-                    ->selectRaw('MAX(id)')
-                    ->where('store_id', $store)
-                    ->where('key_id', $keyId)
-                    ->whereBetween('entry_date', [$start->toDateString(), $end->toDateString()])
-                    ->where('is_mistaken', false)
-                    ->groupBy('entry_date');
-            })
-            ->sum('value_number');
+    private function itemsTurnedOffForRange(string $store, CarbonImmutable $start, CarbonImmutable $end): float
+    {
+        $range = [$start->toDateString(), $end->toDateString()];
+
+        $reports = DB::table('task_instances as i')
+            ->join('task_templates as t', 't.id', '=', 'i.template_id')
+            ->where('t.slug', self::ITEMS_OFF_REPORT)
+            ->where('i.store_id', $store)
+            ->whereBetween('i.business_date', $range)
+            ->whereNotIn('i.status', ['cancelled', 'rejected'])
+            ->groupBy('i.business_date')
+            ->selectRaw('i.business_date as day, COUNT(*) as n')
+            ->pluck('n', 'day')
+            ->mapWithKeys(fn ($n, $day) => [substr((string) $day, 0, 10) => (float) $n]);
+
+        $latest = $this->taskAnswers(...self::SCORE_ITEMS_OFF)
+            ->selectRaw('MAX(r.id)')
+            ->where('i.store_id', $store)
+            ->whereBetween('i.business_date', $range)
+            ->groupBy('i.business_date');
+
+        $daily = DB::table('task_step_results as r')
+            ->join('task_instances as i', 'i.id', '=', 'r.instance_id')
+            ->whereIn('r.id', $latest)
+            ->pluck('r.value_number', 'i.business_date')
+            ->mapWithKeys(fn ($value, $day) => [substr((string) $day, 0, 10) => (float) $value]);
+
+        return (float) $reports->union($daily)->sum();
     }
 
     /**
-     * Constrains a query to the entered-key rows that hold labor cost for the
-     * business dates in [$start, $end], covering the key 23 -> key 28 switchover:
-     * dates before the cutoff read key 23 at entry_date = date; dates on/after the
-     * cutoff read key 28 at entry_date = date + 1 day.
+     * Constrains a taskAnswers() query (of the labor template) to the answers that
+     * hold labor cost for the business dates in [$start, $end], covering the
+     * `todays_labor_cost` -> `yesterdays_labor_cost` switchover: dates before the
+     * cutoff read the first at business_date = date; dates on/after the cutoff read
+     * the second at business_date = date + 1 day.
      */
     private function applyLaborKeySegments(Builder $query, CarbonImmutable $start, CarbonImmutable $end): void
     {
@@ -3827,15 +3863,15 @@ class ReportsController extends Controller
         $query->where(function (Builder $q) use ($start, $oldEnd, $newStart, $end) {
             if ($start->lte($oldEnd)) {
                 $q->orWhere(function (Builder $q2) use ($start, $oldEnd) {
-                    $q2->where('key_id', self::LABOR_ENTERED_KEY_ID)
-                        ->whereBetween('entry_date', [$start->toDateString(), $oldEnd->toDateString()]);
+                    $q2->where('s.slug', self::LABOR_ENTERED_STEP)
+                        ->whereBetween('i.business_date', [$start->toDateString(), $oldEnd->toDateString()]);
                 });
             }
 
             if ($newStart->lte($end)) {
                 $q->orWhere(function (Builder $q2) use ($newStart, $end) {
-                    $q2->where('key_id', self::LABOR_YESTERDAY_KEY_ID)
-                        ->whereBetween('entry_date', [
+                    $q2->where('s.slug', self::LABOR_YESTERDAY_STEP)
+                        ->whereBetween('i.business_date', [
                             $newStart->addDay()->toDateString(),
                             $end->addDay()->toDateString(),
                         ]);
@@ -3846,23 +3882,20 @@ class ReportsController extends Controller
 
     /**
      * Sum of labor cost per business day for a store within the range, accounting
-     * for the key 23 -> key 28 (yesterday's labor) switchover. See applyLaborKeySegments().
+     * for the todays -> yesterdays labor step switchover. See applyLaborKeySegments().
      */
     private function laborValueSumForRange(
         string $store,
         CarbonImmutable $start,
         CarbonImmutable $end
     ): float {
-        return (float) EnteredKeyValue::query()
-            ->whereIn('id', function ($q) use ($store, $start, $end) {
-                $q->from('entered_key_values')
-                    ->selectRaw('MAX(id)')
-                    ->where('store_id', $store)
-                    ->where('is_mistaken', false);
-                $this->applyLaborKeySegments($q, $start, $end);
-                $q->groupBy('entry_date');
-            })
-            ->sum('value_number');
+        $latest = $this->taskAnswers(self::LABOR_TEMPLATE)
+            ->selectRaw('MAX(r.id)')
+            ->where('i.store_id', $store);
+        $this->applyLaborKeySegments($latest, $start, $end);
+        $latest->groupBy('i.business_date');
+
+        return (float) DB::table('task_step_results')->whereIn('id', $latest)->sum('value_number');
     }
 
     /**

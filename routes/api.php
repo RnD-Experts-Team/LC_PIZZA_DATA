@@ -5,13 +5,7 @@ use App\Http\Controllers\API\{
     ExportingController,
     ReportsController,
     EmployeeReportController,
-    DueController,
-    KeyController,
-    KeyRuleController,
-    ValueController,
     ManualCsvImportController,
-    EmployeeDebriefController,
-    EmployeeDebriefTypeController,
     TagController,
     GoalMetricController,
     GoalController,
@@ -28,6 +22,19 @@ use App\Http\Controllers\API\{
     ReportScheduleController,
     ReportTemplateController,
     Incentives,
+};
+use App\Http\Controllers\API\PerfectDay\{
+    ApprovalController,
+    BusyDayController,
+    CashSettingsController,
+    EmployeeRatingsController,
+    HandoverController,
+    OversightController,
+    StoreTaskController,
+    SupplierScheduleController,
+    TaskHelpController,
+    TaskTemplateController,
+    TaskTriggerController,
 };
 use App\Reports\ReportDatasets;
 
@@ -67,6 +74,7 @@ Route::middleware(['throttle:api', 'throttle:api-heavy', 'auth.token.store'])->p
     Route::post('orders', [ReportsController::class, 'businessOrders']);
     Route::post('quality', [ReportsController::class, 'businessQuality']);
     Route::post('debriefs', [ReportsController::class, 'businessDebriefs']);
+    Route::post('money-owed', [ReportsController::class, 'businessMoneyOwed']);
     Route::post('store-score', [ReportsController::class, 'businessStoreScore']);
     Route::post('sales-history', [ReportsController::class, 'businessSalesHistory']);
 });
@@ -111,27 +119,58 @@ Route::get('/reports/lc-archive-zip/{date}', [LcArchiveExportController::class, 
 
 Route::prefix('engine')->middleware(['throttle:api', 'auth.token.store'])->group(function () {
 
-    // Keys CRUD
-    Route::apiResource('keys', KeyController::class);
-    Route::patch('keys/{key}/restore', [KeyController::class, 'restore']);
-    Route::delete('keys/{key}/force-delete', [KeyController::class, 'forceDelete']);
+    // Perfect Day (docs/PERFECT-DAY.md §4). Store side: tasks/range and tasks/report
+    // come before tasks/{instance}.
+    Route::get('stores/{store_id}/tasks', [StoreTaskController::class, 'index']);
+    Route::get('stores/{store_id}/tasks/range', [StoreTaskController::class, 'range']);
+    Route::post('stores/{store_id}/tasks/report', [StoreTaskController::class, 'report']);
+    Route::get('stores/{store_id}/tasks/{instance}', [StoreTaskController::class, 'show'])->whereNumber('instance');
+    Route::get('stores/{store_id}/tasks/{instance}/steps/{step}/history', [StoreTaskController::class, 'history'])->whereNumber(['instance', 'step']);
+    Route::post('stores/{store_id}/tasks/{instance}/approve', [ApprovalController::class, 'approve'])->whereNumber('instance');
+    Route::post('stores/{store_id}/tasks/{instance}/reject', [ApprovalController::class, 'reject'])->whereNumber('instance');
+    Route::post('stores/{store_id}/tasks/{instance}/steps/{step}', [StoreTaskController::class, 'saveStep'])->whereNumber(['instance', 'step']);
+    Route::post('stores/{store_id}/tasks/{instance}/complete', [StoreTaskController::class, 'complete'])->whereNumber('instance');
+    Route::post('stores/{store_id}/tasks/{instance}/skip', [StoreTaskController::class, 'skip'])->whereNumber('instance');
+    Route::post('stores/{store_id}/tasks/{instance}/reopen', [StoreTaskController::class, 'reopen'])->whereNumber('instance');
+    Route::post('stores/{store_id}/tasks/{instance}/cancel', [StoreTaskController::class, 'cancel'])->whereNumber('instance');
+    Route::post('stores/{store_id}/tasks/{instance}/snooze', [StoreTaskController::class, 'snooze'])->whereNumber('instance');
+    // Leave a task: a manager leaves one for the next person, the whole store or one manager.
+    Route::get('stores/{store_id}/handovers', [HandoverController::class, 'index']);
+    Route::post('stores/{store_id}/handovers', [HandoverController::class, 'store'])->middleware('throttle:api-upload');
+    Route::patch('stores/{store_id}/handovers/{instance}', [HandoverController::class, 'update'])->whereNumber('instance');
+    Route::delete('stores/{store_id}/handovers/{instance}', [HandoverController::class, 'destroy'])->whereNumber('instance');
+    // An employee's shift ratings and employee notes, for their profile.
+    Route::get('stores/{store_id}/employees/{employee}/ratings', [EmployeeRatingsController::class, 'index'])->whereNumber('employee');
+    Route::get('stores/{store_id}/cash-settings', [CashSettingsController::class, 'show']);
+    Route::get('stores/{store_id}/supplier-schedules', [SupplierScheduleController::class, 'show']);
 
-    // Optional rules convenience
-    Route::get('keys/{key}/rules', [KeyRuleController::class, 'index']);
-    Route::put('keys/{key}/rules', [KeyRuleController::class, 'replace']);
+    // Reports waiting for an OK across stores, and Task review (counts, then the tasks behind them).
+    Route::get('approvals', [ApprovalController::class, 'index']);
+    Route::get('oversight', [OversightController::class, 'counts']);
+    Route::get('oversight/tasks', [OversightController::class, 'tasks']);
+    Route::get('oversight/all', [OversightController::class, 'countsAll']);
+    Route::get('oversight/all/tasks', [OversightController::class, 'tasksAll']);
 
-    // Values
-    // Route::get('values', [ValueController::class, 'index']);
-    Route::get('stores/{store_id}/values', [ValueController::class, 'storeIndex']);
-
-    Route::post('stores/{store_id}/dates/{date}/values', [ValueController::class, 'upsertOne']);
-    Route::post('stores/{store_id}/dates/{date}/values/bulk', [ValueController::class, 'upsertBulk']);
-
-    // Due
-    Route::get('stores/{store_id}/dates/{date}/due', [DueController::class, 'dueOnDate']);
-    Route::get('stores/{store_id}/due-range', [DueController::class, 'dueRange']);
-
-    Route::get('stores/{store_id}/dates/{date}/values', [ValueController::class, 'grid']);
+    // Perfect Day, head side.
+    Route::get('task-templates', [TaskTemplateController::class, 'index']);
+    Route::post('task-templates', [TaskTemplateController::class, 'store']);
+    Route::get('task-templates/{id}', [TaskTemplateController::class, 'show'])->whereNumber('id');
+    Route::put('task-templates/{id}', [TaskTemplateController::class, 'update'])->whereNumber('id');
+    Route::delete('task-templates/{id}', [TaskTemplateController::class, 'destroy'])->whereNumber('id');
+    Route::patch('task-templates/{id}/restore', [TaskTemplateController::class, 'restore'])->whereNumber('id');
+    Route::post('task-templates/{id}/help', [TaskHelpController::class, 'store'])->whereNumber('id')->middleware('throttle:api-upload');
+    Route::delete('task-help/{id}', [TaskHelpController::class, 'destroy'])->whereNumber('id');
+    Route::get('task-templates/{id}/triggers', [TaskTriggerController::class, 'index'])->whereNumber('id');
+    Route::put('task-templates/{id}/triggers', [TaskTriggerController::class, 'replace'])->whereNumber('id');
+    Route::post('task-templates/{id}/triggers/preview', [TaskTriggerController::class, 'preview'])->whereNumber('id');
+    Route::get('trigger-metrics', [TaskTriggerController::class, 'metrics']);
+    Route::get('busy-days', [BusyDayController::class, 'index']);
+    Route::post('busy-days', [BusyDayController::class, 'store']);
+    Route::delete('busy-days/{id}', [BusyDayController::class, 'destroy'])->whereNumber('id');
+    Route::get('cash-settings', [CashSettingsController::class, 'index']);
+    Route::put('cash-settings/{store_id}', [CashSettingsController::class, 'update']);
+    Route::get('supplier-schedules', [SupplierScheduleController::class, 'index']);
+    Route::put('supplier-schedules/{store_id}', [SupplierScheduleController::class, 'update']);
 });
 
 
@@ -152,26 +191,6 @@ Route::prefix('manual-import')
         Route::get('/aggregation-progress/{aggregationId}', [ManualCsvImportController::class, 'aggregationProgress'])->withoutMiddleware('throttle:api')->middleware('throttle:api-poll');
     });
 
-
-Route::prefix('stores/{store_id}/employee-debriefs')->middleware(['throttle:api', 'auth.token.store'])->group(function () {
-
-    Route::get('/', [EmployeeDebriefController::class, 'index']);
-
-    Route::get('range', [EmployeeDebriefController::class, 'range']);
-
-    Route::get('employee/{employee_id}', [EmployeeDebriefController::class, 'byEmployee']);
-
-    Route::get('types', [EmployeeDebriefTypeController::class, 'index']);
-
-    Route::post('/', [EmployeeDebriefController::class, 'store']);
-
-    Route::post('bulk', [EmployeeDebriefController::class, 'storeMultiple']);
-
-    Route::get('{debrief}', [EmployeeDebriefController::class, 'show']);
-
-    Route::delete('{debrief}', [EmployeeDebriefController::class, 'destroy']);
-
-});
 
 Route::prefix('tags')->middleware(['throttle:api', 'auth.token.store'])->group(function () {
     Route::get('/', [TagController::class, 'index']);
