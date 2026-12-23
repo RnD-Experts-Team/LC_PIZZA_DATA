@@ -1,0 +1,258 @@
+<?php
+
+namespace App\Services\Kpi;
+
+use App\Http\Controllers\API\ReportsController;
+use App\Models\Kpi\KpiDoubler;
+use App\Models\Kpi\KpiFlexDay;
+use App\Models\Kpi\KpiPayment;
+use App\Models\Kpi\KpiStoreOfMonth;
+use App\Models\Kpi\ScoreDispute;
+use App\Models\User;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Collection;
+
+/**
+ * The KPI of a period, always worked out from the current scores, disputes,
+ * flex days and picks, so any correction shows at once.
+ *
+ * Store: the average of its weekly final scores (store score with final labor,
+ * plus the points its disputes gave back).
+ *
+ * Manager: base = the average over the weeks of the store they ran (a week in
+ * several stores is the average of those stores). Each day off moves 15% of
+ * the absent manager's base to whoever covered. Everyone who ran the store of
+ * the month gets its bonus. Weeks that have not ended are listed, not counted.
+ */
+class KpiService
+{
+    private const FLEX_SHARE = 0.15;
+
+    /** Percentage points for running the store of the month. */
+    private const BONUS_STORE_MANAGER = 50;
+
+    private const BONUS_DOUBLER = 25;
+
+    public function __construct(
+        private readonly ReportsController $reports,
+        private readonly KpiPeriodService $periods,
+    ) {
+    }
+
+    /** @return array<string, mixed> */
+    public function store(string $store, int $year, int $period): array
+    {
+        $weeks = $this->periods->weeks($year, $period);
+
+        return [
+            'year' => $year,
+            'period' => $period,
+            'weeks' => $this->describeWeeks($weeks),
+            'is_store_of_month' => $this->storeOfMonth($year, $period) === $store,
+            'store' => $this->storeKpis($weeks, $store)[$store] ?? ['store' => $store, 'kpi' => null, 'weeks' => []],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    public function period(int $year, int $period): array
+    {
+        $weeks = $this->periods->weeks($year, $period);
+        $stores = $this->storeKpis($weeks);
+        $storeOfMonth = $this->storeOfMonth($year, $period);
+        $doublers = KpiDoubler::query()->where('year', $year)->where('period', $period)->get()->pluck('user_id')->all();
+
+        return [
+            'year' => $year,
+            'period' => $period,
+            'weeks' => $this->describeWeeks($weeks),
+            'store_of_month' => $storeOfMonth,
+            'stores' => array_values($stores),
+            'managers' => $this->managerKpis($weeks, $stores, $storeOfMonth, $doublers, $this->lastPayment($year, $period)),
+        ];
+    }
+
+    /**
+     * One store-week with its disputes applied. A dispute gives back its share
+     * of the points the line is missing NOW, so a line corrected later is never
+     * paid twice.
+     *
+     * @param  array<string, mixed>  $week  as ReportsController::weekStoreScores() has it
+     * @param  Collection<int, ScoreDispute>  $disputes  the store-week's
+     * @return array<string, mixed>
+     */
+    public function finalWeek(array $week, Collection $disputes): array
+    {
+        $byLine = $disputes->keyBy('line');
+        $returnedOf = fn (string $line, float $lost): float => $lost * ($byLine->get($line)?->returnedShare() ?? 0.0);
+
+        $total = 0.0;
+        $lines = [];
+        foreach ($week['details'] as $line) {
+            $lost = max(0.0, $line['max'] - $line['score']);
+            $returned = $returnedOf($line['key'], $lost);
+            $total += $line['score'] + $returned;
+            $lines[] = $line + ['lost' => round($lost, 2), 'returned' => round($returned, 2)];
+        }
+
+        $penalty = (float) $week['non_negotiable']['penalty'];
+        $penaltyReturned = $returnedOf(ScoreDispute::NON_NEGOTIABLE, $penalty);
+
+        return [
+            'score' => $week['score'],
+            'final_score' => round(max(0.0, $total - $penalty + $penaltyReturned), 2),
+            'has_final_labor' => $week['has_final_labor'],
+            'lines' => $lines,
+            'non_negotiable' => $week['non_negotiable'] + ['returned' => round($penaltyReturned, 2)],
+            'disputes' => $disputes->map(fn (ScoreDispute $d): array => $d->present())->values()->all(),
+        ];
+    }
+
+    /**
+     * @param  list<string>  $weeks
+     * @return array<string, array{store: string, kpi: ?float, weeks: list<array<string, mixed>>}>
+     */
+    private function storeKpis(array $weeks, ?string $store = null): array
+    {
+        $disputes = ScoreDispute::query()
+            ->whereIn('week_start', $weeks)
+            ->when($store !== null, fn ($q) => $q->where('store_id', $store))
+            ->with(['files', 'submittedBy', 'decidedBy'])
+            ->get()
+            ->groupBy(fn (ScoreDispute $d): string => $d->store_id.'|'.$d->week_start);
+
+        $out = [];
+        foreach (array_filter($weeks, $this->isOver(...)) as $week) {
+            foreach ($this->reports->weekStoreScores(CarbonImmutable::parse($week), $store) as $number => $score) {
+                $out[$number] ??= ['store' => $number, 'kpi' => null, 'weeks' => []];
+                $out[$number]['weeks'][] = ['week_start' => $week] + $this->finalWeek($score, $disputes->get($number.'|'.$week, collect()));
+            }
+        }
+
+        foreach ($out as &$row) {
+            $row['kpi'] = round(collect($row['weeks'])->avg('final_score'), 2);
+        }
+        unset($row);
+        ksort($out);
+
+        return $out;
+    }
+
+    /**
+     * @param  list<string>  $weeks
+     * @param  array<string, array<string, mixed>>  $stores
+     * @param  list<int>  $doublers
+     * @param  Collection<int, KpiPayment>  $paid  by user id
+     * @return list<array<string, mixed>>
+     */
+    private function managerKpis(array $weeks, array $stores, ?string $storeOfMonth, array $doublers, Collection $paid): array
+    {
+        $scores = [];
+        foreach ($stores as $number => $store) {
+            $scores[$number] = array_column($store['weeks'], 'final_score', 'week_start');
+        }
+
+        $flexDays = $this->flexDays($weeks);
+        $byUser = $this->periods->managers($weeks)->groupBy('user_id');
+        $userIds = $byUser->keys()->concat($flexDays->pluck('absent_user_id'))->concat($flexDays->pluck('covering_user_id'))
+            ->concat($doublers)->concat($paid->keys())->unique()->values();
+        $names = User::query()->whereIn('id', $userIds)->pluck('name', 'id');
+
+        $ran = [];
+        $base = [];
+        foreach ($userIds as $userId) {
+            $ran[$userId] = $byUser->get($userId, collect())->groupBy('week_start')->sortKeys()
+                ->map(function (Collection $rows, string $week) use ($scores): array {
+                    $ranStores = $rows->map(fn (array $m): array => ['store' => $m['store_id'], 'final_score' => $scores[$m['store_id']][$week] ?? null])->values();
+
+                    // avg() leaves out the nulls, and is null when there is nothing else.
+                    return ['week_start' => $week, 'score' => $ranStores->avg('final_score'), 'stores' => $ranStores->all()];
+                })->values();
+            $base[$userId] = $ran[$userId]->avg('score');
+        }
+
+        $points = fn (KpiFlexDay $day): float => self::FLEX_SHARE * ($base[$day->absent_user_id] ?? 0.0);
+
+        return $userIds->map(function (int $userId) use ($ran, $base, $flexDays, $points, $names, $storeOfMonth, $doublers, $paid): array {
+            $daysOff = $flexDays->where('absent_user_id', $userId);
+            $covered = $flexDays->where('covering_user_id', $userId);
+            $lost = $daysOff->sum($points);
+            $gained = $covered->sum($points);
+
+            $isDoubler = in_array($userId, $doublers, true);
+            $ranStoreOfMonth = $storeOfMonth !== null && $ran[$userId]->pluck('stores')->flatten(1)->contains('store', $storeOfMonth);
+            $bonus = $ranStoreOfMonth ? ($isDoubler ? self::BONUS_DOUBLER : self::BONUS_STORE_MANAGER) : 0;
+
+            $day = fn (KpiFlexDay $d, int $other, float $change): array => [
+                'id' => $d->id, 'date' => $d->date, 'user_id' => $other, 'name' => $names[$other] ?? null, 'points' => round($change, 2),
+            ];
+
+            // Someone who only covered, and ran no store, still gets what they covered for.
+            $kpi = $base[$userId] === null && $covered->isEmpty() ? null : round(($base[$userId] ?? 0.0) - $lost + $gained + $bonus, 2);
+            $payment = $paid->get($userId);
+
+            return [
+                'user_id' => $userId,
+                'name' => $names[$userId] ?? null,
+                'position' => $isDoubler ? 'Doubler' : 'Store Manager',
+                'base' => $base[$userId] === null ? null : round($base[$userId], 2),
+                'flex' => round($gained - $lost, 2),
+                'bonus' => $bonus,
+                'kpi' => $kpi,
+                // The latest payment; difference = what the KPI moved by since.
+                'paid' => $payment === null ? null : $payment->only(['version', 'base', 'flex', 'bonus', 'kpi'])
+                    + ['saved_at' => $payment->created_at, 'difference' => round(($kpi ?? 0.0) - $payment->kpi, 2)],
+                'weeks' => $ran[$userId]->map(fn (array $w): array => ['score' => $w['score'] === null ? null : round($w['score'], 2)] + $w)->all(),
+                'days_off' => $daysOff->map(fn (KpiFlexDay $d): array => $day($d, $d->covering_user_id, -$points($d)))->values()->all(),
+                'days_covered' => $covered->map(fn (KpiFlexDay $d): array => $day($d, $d->absent_user_id, $points($d)))->values()->all(),
+            ];
+        })->sortBy('name')->values()->all();
+    }
+
+    /** The flex days that fall in the weeks. @param list<string> $weeks */
+    private function flexDays(array $weeks): Collection
+    {
+        if ($weeks === []) {
+            return collect();
+        }
+
+        return KpiFlexDay::query()
+            ->where(function ($q) use ($weeks) {
+                foreach ($weeks as $week) {
+                    $q->orWhereBetween('date', [$week, $this->weekEnd($week)]);
+                }
+            })
+            ->orderBy('date')
+            ->get();
+    }
+
+    /** @return Collection<int, KpiPayment> by user id; someone left out of a later version keeps their last one */
+    private function lastPayment(int $year, int $period): Collection
+    {
+        return KpiPayment::query()->where('year', $year)->where('period', $period)->orderBy('version')->get()->keyBy('user_id')->toBase();
+    }
+
+    private function storeOfMonth(int $year, int $period): ?string
+    {
+        return KpiStoreOfMonth::query()->where('year', $year)->where('period', $period)->value('store_id');
+    }
+
+    /** @param list<string> $weeks */
+    private function describeWeeks(array $weeks): array
+    {
+        return array_map(fn (string $week): array => [
+            'week_start' => $week,
+            'week_end' => $this->weekEnd($week),
+            'is_over' => $this->isOver($week),
+        ], $weeks);
+    }
+
+    private function weekEnd(string $week): string
+    {
+        return CarbonImmutable::parse($week)->addDays(6)->toDateString();
+    }
+
+    private function isOver(string $week): bool
+    {
+        return $this->weekEnd($week) < CarbonImmutable::today()->toDateString();
+    }
+}

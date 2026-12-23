@@ -94,6 +94,18 @@ return [
         'secret_key' => env('OPERATIONS_SECRET_KEY'),
     ],
 
+    // Store score: HiringPizza's weekly final labor (shared secret).
+    'hiring' => [
+        'base_url' => env('HIRING_API_URL'),
+        'secret_key' => env('HIRING_SECRET_KEY'),
+    ],
+
+    // KPI: ScreensPizza's daily totals, for who worked where (shared secret).
+    'screens' => [
+        'base_url' => env('SCREENS_API_URL'),
+        'secret_key' => env('SCREENS_SECRET_KEY'),
+    ],
+
     // The old forms system ("hooks"): read once by tasks:import-money-owed.
     'hooks' => [
         'base_url' => env('HOOKS_API_URL'),

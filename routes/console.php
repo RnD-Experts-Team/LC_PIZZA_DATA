@@ -177,6 +177,15 @@ Schedule::command('tasks:send-due-notifications')
     ->onOneServer()
     ->name('perfect-day-due-notifications');
 
+// STORE KPI: keep who ran each store in the week that just ended. Screens has the week's Monday
+// final on Tuesday at 17:00; the other days only do something when that run could not.
+Schedule::command('kpi:save-managers')
+    ->dailyAt('17:30')
+    ->timezone('America/New_York')
+    ->withoutOverlapping()
+    ->onOneServer()
+    ->name('kpi-save-managers');
+
 // DATA OUTBOX PUBLISHER
 Schedule::command('outbox:publish-pending')
     ->everyMinute()
