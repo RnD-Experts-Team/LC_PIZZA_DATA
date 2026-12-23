@@ -1,0 +1,46 @@
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+<table><tr><td>
+<table>
+<tr><td>Restaurant ID:</td><td>3795-0012</td></tr>
+<tr><td>Restaurant:</td><td>1 Example Rd</td></tr>
+<tr><td>Form Name:</td><td>Global Operational Excellence Review v1.6</td></tr>
+<tr><td>Type:</td><td>Franchise Business Consultant</td></tr>
+<tr><td>Start Date:</td><td>24 Sep 2026 11:16 PM</td></tr>
+<tr><td>End Date:</td><td>25 Sep 2026 00:26 AM</td></tr>
+<tr><td>Upload Date:</td><td>24 Sep 2026 12:55 PM</td></tr>
+<tr><td>Auditor:</td><td>Sam Example</td></tr>
+</table>
+<table>
+<tr><td><b>&nbsp;Overall Score</b></td></tr><tr><td>0.00%</td></tr>
+<tr><td><b>&nbsp;Overall Rating</b></td></tr><tr><td>FAIL</td></tr>
+</table>
+<table>
+<tr><td class="SectionTitle" colspan="4">Report Category Summary:</td></tr>
+<tr><td>Audit Category/Audit Sub-Category</td><td>Points</td><td>Total Points</td><td>Score</td></tr>
+<tr><td>HOT-N-READY</td><td>5</td><td>14</td><td>35.71%</td></tr>
+<tr><td>Image</td><td>1</td><td>1</td><td>100.00%</td></tr>
+<tr><td>Total</td><td>6</td><td>15</td><td>40.00%</td></tr>
+</table>
+<table>
+<tr><td class="SectionTitle" colspan="3">Critical Question Summary:</td></tr>
+<tr><td>Question</td><td>Choice</td></tr>
+<tr><td>Items are <u>ready</u>. Freezer <0ºF.<br><b>Comments:</b><br>Lunch combos not held<br></td><td>No - Fail</td></tr>
+<tr><td></td><td></td></tr>
+</table>
+<table>
+<tr><td class="SectionTitle" colspan="5">Exterior</td></tr>
+<tr class="s_dhr_row"><th>Report Category</th><th>Question</th><th>Answer</th><th>Points Current</th><th>Points to Total</th></tr>
+<tr class="aftrCmmtsNtsSgn"><td>Image</td><td>OPEN sign is ON.</td><td>Yes</td><td>1</td><td>1</td></tr>
+<tr class="aftrCmmtsNtsSgn"><td>N/A</td><td>Does it have a drive-thru?</td><td>No</td><td>N/A</td><td>N/A</td></tr>
+<tr class="s_dhr_row"><th>&nbsp;</th><th>Totals</th><th>&nbsp;</th><th>1</th><th>1</th></tr>
+<tr><td class="SectionTitle" colspan="5">HOT-N-READY</td></tr>
+<tr class="aftrCmmtsNtsSgn"><td>HOT-N-READY</td><td>
+  Items are <u>ready</u>. Freezer <0ºF.
+  <table class="question-level-comments-table"><tr><td colspan="2"><b>Comments</b></td></tr><tr><td colspan="2">
+    <table class="Table25"><tr><td></td><td><div></div></td></tr><tr><td>&#149;</td><td><font color=Red><i>Lunch combos<br>not held</i></font></td></tr><tr class='dqc_strcmmts_r'><td>&#149;</td><td>Not all menu items ready</td></tr></table>
+  </td></tr></table>
+  <td class="Red">No - Fail</td><td>0</td><td>9</td></tr>
+<tr class="aftrCmmtsNtsSgn"><td>HOT-N-READY</td><td>Waste is being tracked.</td><td>Yes</td><td>5</td><td>5</td></tr>
+</table>
+</td></tr></table>

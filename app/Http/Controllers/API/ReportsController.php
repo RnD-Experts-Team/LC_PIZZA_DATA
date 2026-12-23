@@ -12,6 +12,7 @@ use App\Services\Aggregation\IntelligentAggregationService;
 use App\Services\Analytics\SchedulingInsightsService;
 use App\Services\Analytics\SummaryQueryService;
 use App\Services\Database\DatabaseRouter;
+use App\Services\Goer\GoerReviewInsights;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Query\Builder;
@@ -293,6 +294,7 @@ class ReportsController extends Controller
     public function __construct(
         private readonly SummaryQueryService $summaryQuery,
         private readonly IntelligentAggregationService $intelligentAgg,
+        private readonly GoerReviewInsights $goerReviews,
     ) {
     }
 
@@ -465,6 +467,14 @@ class ReportsController extends Controller
                 'score' => $e->score,
             ])->values(),
         ];
+    }
+
+    /** The store's latest GOER review up to the date, null when it has none. */
+    public function goerReviewReport(string $store, string $date): JsonResponse
+    {
+        $this->validateInputs($store, $date);
+
+        return response()->json(['goer_review' => $this->goerReviews->forStore($store, CarbonImmutable::parse($date)->startOfDay())]);
     }
 
     public function customerServiceReport(string $store, string $date): JsonResponse
@@ -2488,6 +2498,7 @@ class ReportsController extends Controller
                 ]),
             ],
             'store_score' => $storeScore,
+            'goer_review' => $this->goerReviews->forStore($store, $day),
         ];
     }
 

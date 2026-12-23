@@ -14,6 +14,7 @@ use App\Http\Controllers\API\{
     CleaningReviewController,
     PricingKpiController,
     LcArchiveExportController,
+    GoerReviewController,
     HnrPlusController,
     DoughSauceController,
     ReportBuilderController,
@@ -76,6 +77,7 @@ Route::middleware(['throttle:api', 'throttle:api-heavy', 'auth.token.store'])->p
     Route::post('menu', [ReportsController::class, 'businessMenu']);
     Route::post('orders', [ReportsController::class, 'businessOrders']);
     Route::post('quality', [ReportsController::class, 'businessQuality']);
+    Route::post('goer-reviews', [ReportsController::class, 'businessGoerReviews']);
     Route::post('debriefs', [ReportsController::class, 'businessDebriefs']);
     Route::post('money-owed', [ReportsController::class, 'businessMoneyOwed']);
     Route::post('store-score', [ReportsController::class, 'businessStoreScore']);
@@ -95,6 +97,7 @@ Route::get('/reports/promo/{store}/{date}', [ReportsController::class, 'promoRep
 Route::get('/reports/non-negotiable-reports/{store}/{date}', [ReportsController::class, 'nonNegotiableReports'])->middleware(['throttle:api', 'throttle:api-heavy', 'auth.token.store']);
 Route::get('/reports/go-to/{store}/{date}', [ReportsController::class, 'goToReport'])->middleware(['throttle:api', 'throttle:api-heavy', 'auth.token.store']);
 Route::get('/reports/cleaning-review/{store}/{date}', [ReportsController::class, 'cleaningReviewReport'])->middleware(['throttle:api', 'throttle:api-heavy', 'auth.token.store']);
+Route::get('/reports/goer-review/{store}/{date}', [ReportsController::class, 'goerReviewReport'])->middleware(['throttle:api', 'throttle:api-heavy', 'auth.token.store']);
 Route::get('/reports/portioning/{store}/{date}', [ReportsController::class, 'portioningReport'])->middleware(['throttle:api', 'throttle:api-heavy', 'auth.token.store']);
 Route::get('/reports/customer-service/{store}/{date}', [ReportsController::class, 'customerServiceReport'])->middleware(['throttle:api', 'throttle:api-heavy', 'auth.token.store']);
 // Promo report of every store at once: ?date=[&stores=a,b], none sent means every store with sales that week.
@@ -278,6 +281,13 @@ Route::post('/hnr-plus/upload-csv', [HnrPlusController::class, 'uploadCsv'])->mi
 
 Route::post('/cleaning-review/upload-csv', [CleaningReviewController::class, 'uploadCsv'])->middleware(['throttle:api', 'throttle:api-upload', 'auth.token.store']);
 Route::post('/customer-service/upload-csv', [CleaningReviewController::class, 'uploadCustomerServiceCsv'])->middleware(['throttle:api', 'throttle:api-upload', 'auth.token.store']);
+
+
+// ════════════════════════════════════════════════════════════════════════════════════════════
+// GOER REVIEW ROUTES
+// ════════════════════════════════════════════════════════════════════════════════════════════
+
+Route::post('/goer-reviews/upload', [GoerReviewController::class, 'upload'])->middleware(['throttle:api', 'throttle:api-upload', 'auth.token.store']);
 
 
 // ════════════════════════════════════════════════════════════════════════════════════════════

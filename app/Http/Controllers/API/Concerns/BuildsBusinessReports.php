@@ -116,6 +116,17 @@ trait BuildsBusinessReports
         return $this->businessSection($request, 'quality', fn (array $stores, CarbonImmutable $s, CarbonImmutable $e) => $this->buildBusinessQuality($stores, $s, $e));
     }
 
+    /** GOER reviews. Never kept for a day: reports uploaded for past dates show within minutes. */
+    public function businessGoerReviews(Request $request): JsonResponse
+    {
+        return $this->businessSection(
+            $request,
+            'goer-reviews',
+            fn (array $stores, CarbonImmutable $s, CarbonImmutable $e) => $this->goerReviews->forStores($stores, $s, $e),
+            self::BUSINESS_LIVE_TTL
+        );
+    }
+
     public function businessDebriefs(Request $request, EmployeeReportService $employees): JsonResponse
     {
         return $this->businessSection($request, 'debriefs', fn (array $stores, CarbonImmutable $s, CarbonImmutable $e) => $employees->getMultiStoreReport($stores, $s, $e));
