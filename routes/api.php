@@ -35,6 +35,10 @@ use App\Http\Controllers\API\PerfectDay\{
     TaskTemplateController,
     TaskTriggerController,
 };
+use App\Http\Controllers\API\Kpi\{
+    KpiPeriodController,
+    ScoreDisputeController,
+};
 use App\Reports\ReportDatasets;
 
 
@@ -214,6 +218,32 @@ Route::prefix('stores/{store_id}/goals')->middleware(['throttle:api', 'auth.toke
     Route::post('/', [GoalController::class, 'store']);
     Route::put('/{goal}', [GoalController::class, 'update']);
     Route::delete('/{goal}', [GoalController::class, 'destroy']);
+});
+
+
+// ════════════════════════════════════════════════════════════════════════════════════════════
+// STORE AND MANAGER KPI (per fiscal period; weeks are identified by their Tuesday)
+// ════════════════════════════════════════════════════════════════════════════════════════════
+
+Route::middleware(['throttle:api', 'auth.token.store'])->where(['year' => '20\d{2}', 'period' => '[1-9]|1[0-3]'])->group(function () {
+    // Store side: the store's own KPI, and disputing a line of a week's score.
+    Route::get('stores/{store_id}/kpi/{year}/{period}', [KpiPeriodController::class, 'store'])->middleware('throttle:api-heavy');
+    Route::post('stores/{store_id}/score-disputes', [ScoreDisputeController::class, 'store'])->middleware('throttle:api-upload');
+
+    // The person responsible for the KPI.
+    Route::get('score-disputes', [ScoreDisputeController::class, 'index']);
+    Route::put('score-disputes/{dispute}/decision', [ScoreDisputeController::class, 'decide'])->whereNumber('dispute');
+    Route::get('kpi/people', [KpiPeriodController::class, 'people']);
+    Route::get('kpi/{year}/{period}', [KpiPeriodController::class, 'show'])->middleware('throttle:api-heavy');
+    Route::put('kpi/{year}/{period}/weeks', [KpiPeriodController::class, 'weeks']);
+    Route::put('kpi/{year}/{period}/store-of-month', [KpiPeriodController::class, 'storeOfMonth']);
+    Route::put('kpi/{year}/{period}/doublers', [KpiPeriodController::class, 'doublers']);
+    Route::put('kpi/weeks/{week_start}/stores/{store_id}/managers', [KpiPeriodController::class, 'managers']);
+    Route::get('kpi/{year}/{period}/flex-suggestions', [KpiPeriodController::class, 'flexSuggestions']);
+    Route::get('kpi/{year}/{period}/payments', [KpiPeriodController::class, 'payments']);
+    Route::post('kpi/{year}/{period}/payments', [KpiPeriodController::class, 'savePayment'])->middleware('throttle:api-heavy');
+    Route::post('kpi/flex-days', [KpiPeriodController::class, 'addFlexDay']);
+    Route::delete('kpi/flex-days/{flexDay}', [KpiPeriodController::class, 'removeFlexDay'])->whereNumber('flexDay');
 });
 
 

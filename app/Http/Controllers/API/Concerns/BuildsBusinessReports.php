@@ -21,6 +21,7 @@ use App\Models\Store;
 use App\Models\TransferInOut;
 use App\Services\Analytics\EmployeeReportService;
 use App\Services\Database\DatabaseRouter;
+use App\Services\Kpi\HiringLaborClient;
 use App\Support\OrderBuckets;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
@@ -223,7 +224,36 @@ trait BuildsBusinessReports
 
     public function businessStoreScore(Request $request): JsonResponse
     {
-        return $this->businessSection($request, 'store-score', fn (array $stores, CarbonImmutable $s, CarbonImmutable $e) => $this->buildBusinessStoreScores($stores, $s, $e));
+        // Cached for minutes even when the range is over: final labor arrives after the week ends.
+        return $this->businessSection(
+            $request,
+            'store-score',
+            fn (array $stores, CarbonImmutable $s, CarbonImmutable $e) => $this->buildBusinessStoreScores($stores, $s, $e),
+            self::BUSINESS_LIVE_TTL
+        );
+    }
+
+    /**
+     * One business week's score, with final labor, of every store that had
+     * sales in it (or only $store): what the store KPI is averaged from.
+     *
+     * @return array<string, array<string, mixed>> store number => the week as buildBusinessStoreScores() has it
+     */
+    public function weekStoreScores(CarbonImmutable $weekStart, ?string $store = null): array
+    {
+        $key = $weekStart->toDateString();
+
+        return Cache::remember("kpi:week-scores:{$key}:" . ($store ?? 'all'), self::BUSINESS_LIVE_TTL, function () use ($weekStart, $store, $key): array {
+            $weekEnd = $weekStart->addDays(6);
+            $stores = $this->storesWithSales($weekStart, $weekEnd);
+            $stores = $store === null ? $stores : array_values(array_intersect($stores, [$store]));
+            sort($stores);
+
+            return $stores === [] ? [] : array_map(
+                fn (array $s): array => $s['weeks'][$key],
+                $this->buildBusinessStoreScores($stores, $weekStart, $weekEnd)['by_store']
+            );
+        });
     }
 
     /**
@@ -1277,7 +1307,8 @@ trait BuildsBusinessReports
     /**
      * computeStoreScore() for every store and every business week overlapping
      * the range, each scored as of the week's last day inside the range — the
-     * same figure V1 shows for that store on that date. The few range-wide
+     * same figure V1 shows for that store on that date, final labor included
+     * (applyFinalLabor()). The few range-wide
      * lookups the score repeats per week (sales by day, daily rows, Blue Line,
      * HNR+) are fetched once and fed to the request memo.
      */
@@ -1285,6 +1316,7 @@ trait BuildsBusinessReports
     {
         $weeks = $this->businessWeeks($start, $end);
         $this->primeStoreScoreMemo($stores, $weeks);
+        $finalLabor = app(HiringLaborClient::class)->weeklyFinalLabor($start, $end);
 
         $byStore = [];
         foreach ($stores as $store) {
@@ -1292,11 +1324,13 @@ trait BuildsBusinessReports
             foreach ($weeks as $w) {
                 $weekStart = CarbonImmutable::parse($w['week_start']);
                 $day = CarbonImmutable::parse($w['end']);
-                $result = $this->businessStoreScoreForWeek($store, $weekStart, $day);
+                $labor = $finalLabor[$store][$w['week_start']] ?? null;
+                $result = $this->applyFinalLabor($this->businessStoreScoreForWeek($store, $weekStart, $day), $labor);
                 $weekScores[$w['week_start']] = [
                     'as_of' => $day->toDateString(),
                     'score' => $result['score'],
                     'label' => $result['label'],
+                    'has_final_labor' => $labor !== null,
                     'raw_score' => $result['raw_score'],
                     'non_negotiable' => $result['non_negotiable'],
                     'details' => array_map(fn (array $d): array => array_intersect_key($d, array_flip(['key', 'label', 'score', 'max', 'actual_percent'])), $result['details']),
@@ -1312,6 +1346,29 @@ trait BuildsBusinessReports
         }
 
         return ['by_store' => $byStore];
+    }
+
+    /**
+     * Puts Hiring's final labor % in place of Data's own estimate and sums the
+     * score again, as Dashboard V1 does. Unchanged while Hiring has no labor
+     * for the week, without labor goals, or before the labor formula.
+     */
+    private function applyFinalLabor(array $result, ?float $percent): array
+    {
+        $i = array_search('labor', array_column($result['details'], 'key'), true);
+        $line = $i === false ? null : $result['details'][$i];
+
+        if ($percent === null || $line === null || $line['weekly_goal_floor'] === null || $line['weekly_goal_ceil'] === null) {
+            return $result;
+        }
+
+        [$score, $case] = $this->laborScore((float) $line['floor_goal'], (float) $line['ceil_goal'], $percent, (float) $line['max']);
+        $result['details'][$i] = ['score' => round($score, 2), 'actual_percent' => $percent, 'case' => $case] + $line;
+
+        $raw = array_sum(array_column($result['details'], 'score'));
+        $total = max(0.0, $raw - $result['non_negotiable']['penalty']);
+
+        return ['score' => round($total, 2), 'label' => $this->labelForScore($total), 'raw_score' => round($raw, 2)] + $result;
     }
 
     /** buildReport()'s inputs to computeStoreScore() for one store, week and day. */
