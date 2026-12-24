@@ -64,6 +64,7 @@ class StoreTaskController extends Controller
             'report_it' => $this->reportable($store_id, now($tz)->toDateString())
                 ->map(fn (TaskTemplate $t) => [
                     'id' => $t->id,
+                    'slug' => $t->slug,
                     'name' => $t->name,
                     'category' => $t->category,
                     'icon' => $t->icon,

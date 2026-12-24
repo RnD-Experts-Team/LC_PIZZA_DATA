@@ -337,7 +337,7 @@ class CatalogSeederTest extends TestCase
 
         $answers = ['none', 'boolean', 'number', 'money', 'decimal', 'rating', 'text', 'choice', 'employee', 'date', 'item_list', 'store', 'shift'];
         $proofs = ['none', 'camera', 'photo', 'video', 'file', 'camera_or_photo'];
-        $tiles = ['making', 'landing', 'boh', 'register', 'any'];
+        $tiles = ['making', 'landing', 'boh', 'register', 'any', 'all'];
         $categories = ['cash', 'people', 'scheduling', 'store', 'inventory', 'ordering', 'cleaning', 'reporting'];
 
         foreach (TaskTemplate::query()->with('steps.choices')->get() as $template) {
@@ -523,7 +523,7 @@ class CatalogSeederTest extends TestCase
 
         $reports = TaskTemplate::query()->whereHas('triggers', fn ($q) => $q->where('type', 'report_it'))->orderBy('sort_order')->pluck('slug')->all();
         $this->assertSame([
-            'report-cash-pull-drop', 'report-money-owed', 'report-item-turned-off', 'report-employee-transfer', 'report-call-off',
+            'debrief', 'report-cash-pull-drop', 'report-free-item', 'report-voided-order', 'report-money-owed', 'report-item-turned-off', 'report-employee-transfer', 'report-call-off',
             'report-employee-note', 'report-sick-hours', 'report-inventory-transfer', 'report-waste', 'report-delivery-problem',
             'report-equipment-problem', 'report-temperature',
         ], $reports);

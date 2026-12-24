@@ -22,8 +22,9 @@ class SaveStepResultRequest extends FormRequest
             'note' => 'nullable|string|max:2000',
 
             // An item_list answer: the whole list of rows (a row of the step's list by step_item_id or ref_key,
-            // or a named row of a free list). Not sent: an existing answer keeps its rows.
-            'items' => 'sometimes|array',
+            // a named row of a free list, or an employee by ref_key or typed name). Not sent: an existing answer keeps its rows;
+            // sent empty: no rows.
+            'items' => 'sometimes|nullable|array',
             'items.*.step_item_id' => 'nullable|integer',
             'items.*.ref_key' => 'nullable|string|max:60',
             'items.*.label' => 'nullable|string|max:120',
@@ -40,7 +41,8 @@ class SaveStepResultRequest extends FormRequest
             'proof_kinds' => 'sometimes|array',
             'proof_kinds.*' => 'nullable|in:camera,photo,video,file',
             'proof_tiles' => 'sometimes|array',
-            'proof_tiles.*' => 'nullable|in:making,landing,boh,register,any',
+            // making, landing, boh, register or any; the screen's room name on a step that wants every screen.
+            'proof_tiles.*' => 'nullable|string|max:255',
             'proof_captured_at' => 'sometimes|array',
             'proof_captured_at.*' => 'nullable|date',
             'keep_proof_ids' => 'sometimes|array',

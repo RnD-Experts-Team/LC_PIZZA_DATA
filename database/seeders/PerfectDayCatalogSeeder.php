@@ -634,6 +634,30 @@ class PerfectDayCatalogSeeder extends Seeder
                 // No trigger: the sensor source comes later (stage D).
             ],
 
+            // Needed twice a day, by the afternoon and by closing, whoever writes it; report_it lets anyone
+            // add one at any time. The dashboard asks for it before a holder of its roles logs out.
+            [
+                'slug' => 'debrief',
+                'icon' => 'clipboard-list',
+                'name' => 'Debrief',
+                'category' => 'store',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'Tell the next manager and the office how your shift went.',
+                'steps' => [
+                    $this->step('debrief', 'How did your shift go?', [
+                        'tip' => 'What happened, what is still open, and what the next manager needs to know.',
+                        'answer_type' => 'text',
+                        'answer_required' => true,
+                    ]),
+                ],
+                'triggers' => [
+                    ['type' => 'calendar', 'frequency' => 'daily', 'due_time' => '16:00:00', 'appear' => 0, 'late' => 60],
+                    ['type' => 'store_close', 'appear' => 240, 'late' => 60],
+                    ['type' => 'report_it'],
+                ],
+            ],
+
             // ───────────── Cash ─────────────
             // Opening cash, one task per part. All four are due when the store opens and show in this order.
             [
@@ -718,6 +742,19 @@ class PerfectDayCatalogSeeder extends Seeder
                     $this->done('bag_sealed', 'Seal the deposit bag'),
                     $this->shot('bag_information', 'Check the information on the bag', 'boh', 'Add a photo of the deposit bag showing the correct information. This store\'s bank info is shown at the top of the task.', $this->doneAnswer()),
                     $this->done('bag_in_safe', 'Put the deposit bag in the safe'),
+                ],
+                'triggers' => [['type' => 'store_open', 'appear' => 30, 'late' => 30]],
+            ],
+            [
+                'slug' => 'opening-screens-check',
+                'icon' => 'camera',
+                'name' => 'Check that all screens are on',
+                'category' => 'store',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'Every screen of the store is on and shows a live picture. The drive through is not part of this.',
+                'steps' => [
+                    $this->shot('all_screens', 'Take a screenshot of every screen', 'all', 'Do this from the Screens page. If a screen is off, turn it on and try again. If it stays off, write a note saying which one and why.', ['proof_type' => 'camera', 'proof_multiple' => true]),
                 ],
                 'triggers' => [['type' => 'store_open', 'appear' => 30, 'late' => 30]],
             ],
@@ -1388,6 +1425,36 @@ class PerfectDayCatalogSeeder extends Seeder
             ],
 
             // ───────────── Report it ─────────────
+            [
+                'slug' => 'report-free-item',
+                'icon' => 'hand-coins',
+                'name' => 'Gave employees a free item',
+                'category' => 'store',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'You gave one or more employees a pizza or another item for free.',
+                'steps' => [
+                    $this->step('item', 'What did you give?', ['answer_type' => 'text', 'answer_required' => true, 'tip' => 'For example: 2 pepperoni pizzas.']),
+                    $this->step('cost', 'How much did it cost?', ['answer_type' => 'money', 'answer_required' => true, 'tip' => 'The total for everything you gave.']),
+                    $this->step('employees', 'Who got it? (optional)', ['answer_type' => 'item_list', 'item_source' => 'employees']),
+                    $this->step('why', 'Why?', ['answer_type' => 'text', 'answer_required' => true]),
+                ],
+                'triggers' => [['type' => 'report_it']],
+            ],
+            [
+                'slug' => 'report-voided-order',
+                'icon' => 'receipt',
+                'name' => 'Voided an order',
+                'category' => 'store',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'You voided an order in the POS.',
+                'steps' => [
+                    $this->step('order_id', 'What is the order ID?', ['answer_type' => 'text', 'answer_required' => true]),
+                    $this->step('why', 'Why was it voided?', ['answer_type' => 'text', 'answer_required' => true]),
+                ],
+                'triggers' => [['type' => 'report_it']],
+            ],
             [
                 'slug' => 'report-money-owed',
                 'icon' => 'hand-coins',

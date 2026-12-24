@@ -140,7 +140,7 @@ class ApiStoreTasksTest extends ApiTestCase
 
         $report = $this->getApi($this->tasksUri())->assertOk()->json('report_it');
 
-        $this->assertSame([['id' => $reportable->id, 'name' => 'Broken oven', 'category' => 'cleaning', 'icon' => null, 'description' => null, 'types' => []]], $report);
+        $this->assertSame([['id' => $reportable->id, 'slug' => $reportable->slug, 'name' => 'Broken oven', 'category' => 'cleaning', 'icon' => null, 'description' => null, 'types' => []]], $report);
     }
 
     public function test_range_returns_history_without_steps_and_filters_by_status(): void
