@@ -214,6 +214,8 @@ class TaskInstanceService
                 'proof_required' => $s->proof_required,
                 'proof_multiple' => $s->proof_multiple,
                 'camera_tile' => $s->camera_tile,
+                // camera_tile all: the screens that each need a screenshot (a closed task: the ones it has).
+                'screens' => $s->camera_tile === 'all' ? $this->stepScreens($i, $results->get($s->id)) : [],
                 'check_type' => $s->check_type,
                 'check_percent' => $s->check_percent,
                 'item_source' => $s->item_source,
@@ -469,7 +471,7 @@ class TaskInstanceService
                 ? $oldProofs->whereIn('id', array_map('intval', $data['keep_proof_ids'] ?? []))
                 : $oldProofs;
 
-            if (! $step->proof_multiple && $kept->count() + count($files) > 1) {
+            if (! $step->proof_multiple && $step->camera_tile !== 'all' && $kept->count() + count($files) > 1) {
                 throw ValidationException::withMessages(['proofs' => ['This step takes a single proof.']]);
             }
 
@@ -831,6 +833,28 @@ class TaskInstanceService
         return $pos === null ? null : round(abs($value - (float) $pos), 2) <= $settings['over_short_tolerance'];
     }
 
+    // ─── Screens ──────────────────────────────────────────────────────
+
+    /** @return list<array{room: string, name: string}> */
+    private function stepScreens(TaskInstance $instance, ?TaskStepResult $result): array
+    {
+        $screens = app(StoreScreensClient::class)->screens($instance->store_id);
+
+        // A screen added or removed later does not change what a closed task shows.
+        return $instance->status === 'open'
+            ? $screens
+            : array_values(array_filter($screens, fn (array $screen) => $result?->proofs->contains('camera_tile', $screen['room']) ?? false));
+    }
+
+    /** The store's screens this answer has no screenshot of. @return list<array{room: string, name: string}> */
+    private function screensWithoutProof(TaskInstance $instance, TaskStepResult $result): array
+    {
+        return array_values(array_filter(
+            app(StoreScreensClient::class)->screens($instance->store_id),
+            fn (array $screen) => ! $result->proofs->contains('camera_tile', $screen['room']),
+        ));
+    }
+
     // ─── Item lists ───────────────────────────────────────────────────
 
     /**
@@ -915,7 +939,12 @@ class TaskInstanceService
         foreach ($sent as $i => $row) {
             $row = (array) $row;
 
-            if ($step->item_source === 'free') {
+            if ($step->item_source === 'employees') {
+                $base = $this->employeeRow($row, $i);
+                $id = $base['ref_key'] ?? $base['label'];
+                isset($seen[$id]) && throw ValidationException::withMessages(["items.$i" => ['This employee is listed twice.']]);
+                $seen[$id] = true;
+            } elseif ($step->item_source === 'free') {
                 $label = trim((string) ($row['label'] ?? ''));
                 $label !== '' || throw ValidationException::withMessages(["items.$i.label" => ['Each row needs a name.']]);
                 $base = ['step_item_id' => null, 'ref_key' => null, 'label' => mb_substr($label, 0, 120), 'unit' => isset($row['unit']) ? mb_substr((string) $row['unit'], 0, 30) : null, 'expected' => null];
@@ -955,6 +984,21 @@ class TaskInstanceService
         }
 
         return $rows;
+    }
+
+    /**
+     * An employee of a list of employees: picked (ref_key is the employee id), or the typed name of
+     * someone not in the list.
+     *
+     * @return array{step_item_id: null, ref_key: ?string, label: string, unit: null, expected: null}
+     */
+    private function employeeRow(array $row, int $i): array
+    {
+        $employee = isset($row['ref_key']) ? Employee::query()->find((int) $row['ref_key']) : null;
+        $label = $employee ? trim("{$employee->first_name} {$employee->last_name}") : trim((string) ($row['label'] ?? ''));
+        $label !== '' || throw ValidationException::withMessages(["items.$i" => ['This employee was not found.']]);
+
+        return ['step_item_id' => null, 'ref_key' => $employee ? (string) $employee->id : null, 'label' => mb_substr($label, 0, 120), 'unit' => null, 'expected' => null];
     }
 
     /** @param array<string, mixed> $item */
@@ -1028,10 +1072,10 @@ class TaskInstanceService
         return $percent['percent'] >= (float) ($step->check_percent ?? 100) && now()->lte($instance->due_at);
     }
 
-    /** A free list needs at least one row; any other list needs a value on every row it asks for. */
+    /** A free list and a list of employees need at least one row; any other list needs a value on every row it asks for. */
     private function listAnswered(TaskStep $step, TaskStepResult $result, TaskInstance $instance): bool
     {
-        if ($step->item_source === 'free') {
+        if (in_array($step->item_source, ['free', 'employees'], true)) {
             return $result->items->isNotEmpty();
         }
 
@@ -1447,7 +1491,12 @@ class TaskInstanceService
             }
 
             if ($step->proof_required && $step->proof_type !== 'none' && ($result === null || $result->proofs->isEmpty())) {
-                $needs[] = 'proof';
+                // Every screen is off: the note says so in place of a screenshot.
+                if ($step->camera_tile !== 'all' || blank($result?->note)) {
+                    $needs[] = 'proof';
+                }
+            } elseif ($step->proof_required && $step->camera_tile === 'all' && blank($result->note) && $this->screensWithoutProof($instance, $result) !== []) {
+                $needs[] = 'note';
             }
 
             if ($result?->check_passed === false && blank($result->note)) {

@@ -55,7 +55,7 @@ class SaveTaskTemplateRequest extends FormRequest
             'steps.*.proof_type' => 'required|in:none,camera,photo,video,file,camera_or_photo',
             'steps.*.proof_required' => 'sometimes|boolean',
             'steps.*.proof_multiple' => 'sometimes|boolean',
-            'steps.*.camera_tile' => 'nullable|in:making,landing,boh,register,any',
+            'steps.*.camera_tile' => 'nullable|in:making,landing,boh,register,any,all',
             'steps.*.check_type' => 'nullable|in:equals_setting,within_pos_tolerance,percent_of_target',
             'steps.*.check_setting' => 'nullable|in:register_float,safe_fund',
             'steps.*.check_percent' => 'nullable|integer|between:1,100',

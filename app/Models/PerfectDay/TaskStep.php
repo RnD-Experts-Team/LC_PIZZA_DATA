@@ -36,7 +36,7 @@ class TaskStep extends Model
     ];
 
     /** Where an item_list step's rows come from. */
-    public const ITEM_SOURCES = ['fixed', 'free', 'dough_sauce', 'pressed_dough', 'hnr_items'];
+    public const ITEM_SOURCES = ['fixed', 'free', 'employees', 'dough_sauce', 'pressed_dough', 'hnr_items'];
 
     /** When an item_list row is flagged. */
     public const ITEM_FLAG_RULES = ['below_expected', 'second_differs', 'value_positive', 'unresolved'];
