@@ -17,7 +17,10 @@ class KpiPaymentService
     /** Saves every manager's KPI as it is now, as the period's next version. */
     public function save(int $year, int $period, int $savedBy): int
     {
-        $managers = array_filter($this->kpi->period($year, $period)['managers'], fn (array $m): bool => $m['kpi'] !== null);
+        $kpi = $this->kpi->period($year, $period);
+        abort_if($kpi['final_labor_unavailable'], 503, 'Final labor could not be read from Hiring, so nothing was saved. Try again in a minute.');
+
+        $managers = array_filter($kpi['managers'], fn (array $m): bool => $m['kpi'] !== null);
 
         if ($managers === []) {
             throw ValidationException::withMessages(['period' => 'Nobody has a KPI in this period yet.']);
