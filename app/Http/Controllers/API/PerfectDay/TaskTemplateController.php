@@ -168,6 +168,7 @@ class TaskTemplateController extends Controller
                 'slug' => $s->slug,
                 'title' => $s->title,
                 ...$s->only(self::STEP_FIELDS),
+                'only_if_yes_step_id' => $s->only_if_yes_step_id,
                 'choices' => $s->choices->map(fn (TaskStepChoice $c) => $c->only([
                     'id', 'position', 'label', 'follow_up_template_id', 'follow_up_due_minutes', 'action',
                 ]))->all(),

@@ -32,6 +32,7 @@ class TaskStep extends Model
         'item_flag_rule',
         'check_percent',
         'exception_template_id',
+        'only_if_yes_step_id',
     ];
 
     /** Where an item_list step's rows come from. */
@@ -47,6 +48,7 @@ class TaskStep extends Model
         'proof_multiple' => 'boolean',
         'check_percent' => 'integer',
         'exception_template_id' => 'integer',
+        'only_if_yes_step_id' => 'integer',
     ];
 
     protected static function newFactory(): TaskStepFactory

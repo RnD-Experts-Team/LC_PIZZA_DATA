@@ -509,6 +509,22 @@ class ApiStoreTasksTest extends ApiTestCase
         $this->sendApi('POST', $this->tasksUri('/'.$task->id.'/complete'))->assertStatus(409);
     }
 
+    public function test_a_step_asked_only_after_yes_is_missing_only_after_yes(): void
+    {
+        $template = $this->template();
+        $tips = $this->step($template, ['position' => 1, 'answer_type' => 'boolean', 'answer_required' => true]);
+        $amount = $this->step($template, ['position' => 2, 'answer_type' => 'money', 'answer_required' => true, 'only_if_yes_step_id' => $tips->id]);
+        $task = $this->makeInstance($template);
+        $missing = fn () => array_column($this->sendApi('POST', $this->tasksUri('/'.$task->id.'/complete'))->assertStatus(422)->json('missing'), 'step_id');
+        $answer = fn (string $yes) => $this->uploadApi($this->tasksUri('/'.$task->id.'/steps/'.$tips->id), ['value' => $yes])->assertOk();
+
+        $this->assertSame([$tips->id], $missing());
+        $answer('1')->assertJsonPath('task.steps.1.only_if_yes_step_id', $tips->id);
+        $this->assertSame([$amount->id], $missing());
+        $answer('0');
+        $this->sendApi('POST', $this->tasksUri('/'.$task->id.'/complete'))->assertOk();
+    }
+
     public function test_a_task_without_steps_completes(): void
     {
         $task = $this->makeInstance($this->template());

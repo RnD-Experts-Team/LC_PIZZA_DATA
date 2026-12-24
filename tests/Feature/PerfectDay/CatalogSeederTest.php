@@ -3,6 +3,7 @@
 namespace Tests\Feature\PerfectDay;
 
 use App\Console\Commands\ImportDataEntryKeys;
+use App\Models\PerfectDay\TaskInstance;
 use App\Models\PerfectDay\TaskStep;
 use App\Models\PerfectDay\TaskStepChoice;
 use App\Models\PerfectDay\TaskTemplate;
@@ -20,6 +21,8 @@ use Tests\Concerns\MigratesPerfectDay;
 class CatalogSeederTest extends TestCase
 {
     use MigratesPerfectDay;
+
+    private const OPENING = ['opening-register-setup', 'opening-safe-verification', 'opening-deposit', 'opening-security-check'];
 
     protected function setUp(): void
     {
@@ -106,7 +109,7 @@ class CatalogSeederTest extends TestCase
         // Create-only: the head's pick stays, and so does an icon the head cleared.
         $this->assertSame('wallet', $this->template('report-money-owed')->icon);
         $this->assertNull($this->template('report-sick-hours')->icon);
-        $this->assertNull($this->template('opening-cash')->icon);
+        $this->assertNull($this->template('closing-cash')->icon);
     }
 
     public function test_a_second_run_does_not_rewrite_triggers_or_duplicate_week_days(): void
@@ -189,18 +192,50 @@ class CatalogSeederTest extends TestCase
         $this->addStores('03795-00001');
         $this->runSeeder();
 
-        $float = $this->step('opening-cash', 'register_float_opened');
+        $float = $this->step('opening-register-setup', 'drawer_count');
         $this->assertSame('equals_setting', $float->check_type);
         $this->assertSame('register_float', $float->check_setting);
-
-        $fund = $this->step('opening-cash', 'safe_fund_kept');
-        $this->assertSame('equals_setting', $fund->check_type);
-        $this->assertSame('safe_fund', $fund->check_setting);
 
         $pos = $this->step('cash-check-vs-pos', 'cash_counted');
         $this->assertSame('within_pos_tolerance', $pos->check_type);
 
         $this->assertSame('video', $this->step('bank-deposit-day', 'bank_drop_video')->proof_type);
+    }
+
+    public function test_the_tips_amount_is_asked_only_after_yes(): void
+    {
+        $this->runSeeder();
+
+        $this->assertSame($this->step('opening-deposit', 'had_tips')->id, $this->step('opening-deposit', 'tips_amount')->only_if_yes_step_id);
+        $this->assertSame(['Done'], TaskStepChoice::query()->where('step_id', $this->step('opening-deposit', 'deposit_created')->id)->pluck('label')->all());
+    }
+
+    public function test_the_four_opening_tasks_take_over_from_the_old_one(): void
+    {
+        $this->addStores('03795-00001', '03795-00002');
+        $old = TaskTemplate::factory()->create(['slug' => 'opening-cash', 'name' => 'Opening cash', 'is_active' => true]);
+        TaskTemplateRole::query()->create(['template_id' => $old->id, 'role_name' => 'Dough and Sauce']);
+        // Only the first store has it, at an hour its head picked.
+        TaskTrigger::query()->create(['template_id' => $old->id, 'store_id' => '03795-00001', 'type' => 'store_open', 'offset_minutes' => 45, 'appear_before_minutes' => 10, 'starts_at' => '2026-01-01', 'is_active' => true]);
+        TaskTrigger::query()->create(['template_id' => TaskTemplate::factory()->create()->id, 'store_id' => '03795-00002', 'type' => 'store_close', 'starts_at' => '2026-01-01', 'is_active' => true]);
+        $task = fn (string $date) => TaskInstance::factory()->create(['template_id' => $old->id, 'store_id' => '03795-00001', 'business_date' => $date, 'status' => 'open', 'occurrence_key' => 'open:'.$date]);
+        $today = $task(now()->toDateString());
+        $tomorrow = $task(now()->addDay()->toDateString());
+
+        $this->runSeeder();
+        $this->runSeeder();
+
+        $this->assertFalse($old->fresh()->is_active);
+        $this->assertSame(['open', 'cancelled'], [$today->fresh()->status, $tomorrow->fresh()->status]);
+
+        foreach (self::OPENING as $slug) {
+            $template = $this->template($slug);
+            $this->assertTrue($template->is_active);
+            $this->assertSame(['Dough and Sauce'], $template->roles()->pluck('role_name')->all());
+            $trigger = TaskTrigger::query()->where('template_id', $template->id)->sole();
+            $this->assertSame(['03795-00001', 45, 10], [$trigger->store_id, $trigger->offset_minutes, $trigger->appear_before_minutes]);
+            $this->assertSame(now()->addDay()->toDateString(), $trigger->starts_at->toDateString());
+        }
     }
 
     public function test_every_store_gets_the_shared_event_triggers(): void
@@ -226,7 +261,9 @@ class CatalogSeederTest extends TestCase
             $this->assertSame([-60, 'only'], [$one->offset_minutes, $one->busy_days]);
 
             $this->assertSame(0, $trigger('employee-arrived')->sole()->offset_minutes);
-            $this->assertSame('store_open', $trigger('opening-cash')->sole()->type);
+            foreach (self::OPENING as $slug) {
+                $this->assertSame('store_open', $trigger($slug)->sole()->type, $slug);
+            }
             $this->assertSame('store_close', $trigger('closing-cash')->sole()->type);
             $this->assertSame('clock_out', $trigger('register-handover-clock-out')->sole()->type);
             $this->assertSame('birthday', $trigger('happy-birthday')->sole()->type);
@@ -352,13 +389,13 @@ class CatalogSeederTest extends TestCase
         $this->addStores('03795-00001');
         $this->runSeeder();
 
-        $opening = $this->template('opening-cash');
+        $opening = $this->template('opening-safe-verification');
         $opening->update(['name' => 'Morning cash', 'is_active' => false, 'fill_mode' => 'each_manager']);
         $opening->roles()->delete();
         TaskTemplateRole::query()->create(['template_id' => $opening->id, 'role_name' => 'Dough and Sauce']);
-        $step = $this->step('opening-cash', 'safe_count');
+        $step = $this->step('opening-safe-verification', 'safe_counted');
         $step->update(['title' => 'Count it', 'answer_required' => false]);
-        $this->step('opening-cash', 'bag_sealed')->delete();
+        $this->step('opening-safe-verification', 'money_back_in_safe')->delete();
         $choice = TaskStepChoice::query()->where('label', 'No reply')->first();
         $choice->update(['follow_up_due_minutes' => 45]);
         $this->template('report-employee-note')->delete();
@@ -369,7 +406,7 @@ class CatalogSeederTest extends TestCase
         $this->assertSame(['Morning cash', false, 'each_manager'], [$opening->name, $opening->is_active, $opening->fill_mode]);
         $this->assertSame(['Dough and Sauce'], $opening->roles()->pluck('role_name')->all());
         $this->assertSame(['Count it', false], [$step->fresh()->title, $step->fresh()->answer_required]);
-        $this->assertFalse(TaskStep::query()->where('template_id', $opening->id)->where('slug', 'bag_sealed')->exists());
+        $this->assertFalse(TaskStep::query()->where('template_id', $opening->id)->where('slug', 'money_back_in_safe')->exists());
         $this->assertSame(45, $choice->fresh()->follow_up_due_minutes);
         $this->assertSame(1, TaskTemplate::withTrashed()->where('slug', 'report-employee-note')->count());
         $this->assertTrue(TaskTemplate::withTrashed()->where('slug', 'report-employee-note')->first()->trashed());
@@ -399,7 +436,7 @@ class CatalogSeederTest extends TestCase
     {
         $this->runSeeder();
 
-        foreach (['confirm-employee-coming', 'employee-arrived', 'store-open-key-out', 'store-close-key-in', 'opening-cash', 'closing-cash', 'daily-hours-validation'] as $slug) {
+        foreach (['confirm-employee-coming', 'employee-arrived', 'store-open-key-out', 'store-close-key-in', ...self::OPENING, 'closing-cash', 'daily-hours-validation'] as $slug) {
             $this->assertSame(['Store Manager'], $this->template($slug)->overseerRoles()->pluck('role_name')->all(), $slug);
         }
 
