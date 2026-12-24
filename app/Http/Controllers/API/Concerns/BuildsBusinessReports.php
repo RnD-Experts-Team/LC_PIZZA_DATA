@@ -254,17 +254,27 @@ trait BuildsBusinessReports
     {
         $key = $weekStart->toDateString();
 
-        return Cache::remember("kpi:week-scores:{$key}:" . ($store ?? 'all'), self::BUSINESS_LIVE_TTL, function () use ($weekStart, $store, $key): array {
+        $cacheKey = "kpi:week-scores:{$key}:" . ($store ?? 'all');
+        $scores = Cache::get($cacheKey);
+
+        if ($scores === null) {
             $weekEnd = $weekStart->addDays(6);
             $stores = $this->storesWithSales($weekStart, $weekEnd);
             $stores = $store === null ? $stores : array_values(array_intersect($stores, [$store]));
             sort($stores);
 
-            return $stores === [] ? [] : array_map(
+            $scores = $stores === [] ? [] : array_map(
                 fn (array $s): array => $s['weeks'][$key],
                 $this->buildBusinessStoreScores($stores, $weekStart, $weekEnd)['by_store']
             );
-        });
+
+            // A score on the estimate is not kept, so it corrects itself once Hiring answers.
+            if (!in_array(true, array_column($scores, 'final_labor_unavailable'), true)) {
+                Cache::put($cacheKey, $scores, self::BUSINESS_LIVE_TTL);
+            }
+        }
+
+        return $scores;
     }
 
     /**
@@ -1342,6 +1352,8 @@ trait BuildsBusinessReports
                     'score' => $result['score'],
                     'label' => $result['label'],
                     'has_final_labor' => $labor !== null,
+                    // Hiring could not be read: the score is on Data's own labor estimate.
+                    'final_labor_unavailable' => $finalLabor === null,
                     'raw_score' => $result['raw_score'],
                     'non_negotiable' => $result['non_negotiable'],
                     'details' => array_map(fn (array $d): array => array_intersect_key($d, array_flip(['key', 'label', 'score', 'max', 'actual_percent'])), $result['details']),

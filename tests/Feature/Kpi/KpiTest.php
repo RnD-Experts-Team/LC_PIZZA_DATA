@@ -6,6 +6,7 @@ use App\Http\Controllers\API\ReportsController;
 use App\Models\Kpi\KpiManagerWeek;
 use App\Models\Store;
 use App\Models\User;
+use App\Services\Kpi\HiringLaborClient;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -25,6 +26,8 @@ class KpiTest extends ApiTestCase
 
     private const WEEKS = ['2026-10-06', '2026-10-13', '2026-10-20', '2026-10-27'];
 
+    private bool $laborUnavailable = false;
+
     /** store => week => [labor score of 30, other score of 70, penalty] */
     private array $scores = [];
 
@@ -38,6 +41,7 @@ class KpiTest extends ApiTestCase
             User::query()->create(['id' => $id, 'name' => $name, 'email' => "{$name}@example.com"]);
         }
 
+        $this->mock(HiringLaborClient::class)->shouldReceive('weeklyFinalLabor')->andReturn([]);
         $reports = $this->mock(ReportsController::class);
         $reports->shouldReceive('weekStoreScores')->andReturnUsing(function (CarbonImmutable $week, ?string $store = null): array {
             $out = [];
@@ -46,7 +50,8 @@ class KpiTest extends ApiTestCase
                     [$labor, $other, $penalty] = $weeks[$week->toDateString()];
                     $out[$number] = [
                         'score' => (float) max(0, $labor + $other - $penalty),
-                        'has_final_labor' => true,
+                        'has_final_labor' => ! $this->laborUnavailable,
+                        'final_labor_unavailable' => $this->laborUnavailable,
                         'details' => [
                             ['key' => 'labor', 'label' => 'Labor', 'score' => $labor, 'max' => 30],
                             ['key' => 'portal', 'label' => 'Portal', 'score' => $other, 'max' => 70],
@@ -129,6 +134,17 @@ class KpiTest extends ApiTestCase
         $this->assertEquals(['Ana' => 59.5, 'Ben' => 50.5], array_column($versions[1]['managers'], 'kpi', 'name'));
         $this->assertNotNull($versions[0]['saved_by']['user_id']);
         $this->assertSame([], $this->api('GET', 'kpi/2026/10/payments')->json('data'));
+    }
+
+    public function test_without_final_labor_the_kpi_still_shows_but_nothing_can_be_paid_on_it(): void
+    {
+        $this->score(self::A, 70);
+        $this->giveRole('Store Manager', self::A, 1);
+        $this->laborUnavailable = true;
+
+        $this->api('GET', 'kpi/2026/11')->assertOk()->assertJsonPath('final_labor_unavailable', true)->assertJsonPath('stores.0.kpi', 70);
+        $this->api('POST', 'kpi/2026/11/payments')->assertStatus(503);
+        $this->assertDatabaseCount('kpi_payments', 0);
     }
 
     public function test_the_people_to_pick_from_are_names_only(): void

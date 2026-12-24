@@ -36,6 +36,7 @@ class KpiService
     public function __construct(
         private readonly ReportsController $reports,
         private readonly KpiPeriodService $periods,
+        private readonly HiringLaborClient $labor,
     ) {
     }
 
@@ -43,13 +44,15 @@ class KpiService
     public function store(string $store, int $year, int $period): array
     {
         $weeks = $this->periods->weeks($year, $period);
+        $stores = $this->storeKpis($weeks, $store);
 
         return [
             'year' => $year,
             'period' => $period,
             'weeks' => $this->describeWeeks($weeks),
+            'final_labor_unavailable' => $this->laborUnavailable($stores),
             'is_store_of_month' => $this->storeOfMonth($year, $period) === $store,
-            'store' => $this->storeKpis($weeks, $store)[$store] ?? ['store' => $store, 'kpi' => null, 'weeks' => []],
+            'store' => $stores[$store] ?? ['store' => $store, 'kpi' => null, 'weeks' => []],
         ];
     }
 
@@ -65,6 +68,7 @@ class KpiService
             'year' => $year,
             'period' => $period,
             'weeks' => $this->describeWeeks($weeks),
+            'final_labor_unavailable' => $this->laborUnavailable($stores),
             'store_of_month' => $storeOfMonth,
             'stores' => array_values($stores),
             'managers' => $this->managerKpis($weeks, $stores, $storeOfMonth, $doublers, $this->lastPayment($year, $period)),
@@ -101,6 +105,7 @@ class KpiService
             'score' => $week['score'],
             'final_score' => round(max(0.0, $total - $penalty + $penaltyReturned), 2),
             'has_final_labor' => $week['has_final_labor'],
+            'final_labor_unavailable' => $week['final_labor_unavailable'],
             'lines' => $lines,
             'non_negotiable' => $week['non_negotiable'] + ['returned' => round($penaltyReturned, 2)],
             'disputes' => $disputes->map(fn (ScoreDispute $d): array => $d->present())->values()->all(),
@@ -120,8 +125,14 @@ class KpiService
             ->get()
             ->groupBy(fn (ScoreDispute $d): string => $d->store_id.'|'.$d->week_start);
 
+        $ended = array_filter($weeks, $this->isOver(...));
+        if ($ended !== []) {
+            // One call to Hiring for the whole period; each week below then has it cached.
+            $this->labor->weeklyFinalLabor(CarbonImmutable::parse(min($ended)), CarbonImmutable::parse(max($ended)));
+        }
+
         $out = [];
-        foreach (array_filter($weeks, $this->isOver(...)) as $week) {
+        foreach ($ended as $week) {
             foreach ($this->reports->weekStoreScores(CarbonImmutable::parse($week), $store) as $number => $score) {
                 $out[$number] ??= ['store' => $number, 'kpi' => null, 'weeks' => []];
                 $out[$number]['weeks'][] = ['week_start' => $week] + $this->finalWeek($score, $disputes->get($number.'|'.$week, collect()));
@@ -206,6 +217,12 @@ class KpiService
                 'days_covered' => $covered->map(fn (KpiFlexDay $d): array => $day($d, $d->absent_user_id, $points($d)))->values()->all(),
             ];
         })->sortBy('name')->values()->all();
+    }
+
+    /** Whether any of the scores is on Data's labor estimate because Hiring could not be read. */
+    private function laborUnavailable(array $stores): bool
+    {
+        return collect($stores)->pluck('weeks')->flatten(1)->contains('final_labor_unavailable', true);
     }
 
     /** The flex days that fall in the weeks. @param list<string> $weeks */

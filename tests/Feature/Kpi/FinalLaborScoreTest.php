@@ -109,9 +109,37 @@ class FinalLaborScoreTest extends ApiTestCase
             ->assertOk()->assertJsonPath('by_store.'.self::STORE.'.weeks.'.self::WEEK.'.score', $kpi);
     }
 
-    public function test_it_fails_rather_than_show_the_estimate_when_hiring_does_not_answer(): void
+    public function test_a_period_is_one_call_to_hiring_shared_by_every_store(): void
     {
-        $this->hiringStatus = 500;
-        $this->getJson('/api/stores/'.self::STORE.'/kpi/2026/12', $this->headers())->assertStatus(503);
+        $this->getJson('/api/stores/'.self::STORE.'/kpi/2026/12', $this->headers())->assertOk()->assertJsonPath('final_labor_unavailable', false);
+        $this->getJson('/api/stores/'.self::OTHER_STORE.'/kpi/2026/12', $this->headers())->assertOk();
+        $this->getJson('/api/kpi/2026/12', $this->headers())->assertOk();
+
+        $calls = Http::recorded(fn ($request): bool => str_starts_with($request->url(), 'http://hiring.test/'));
+        $this->assertCount(1, $calls);
+        $this->assertSame(['start_date' => '2026-11-03', 'end_date' => '2026-11-30'], $calls->first()[0]->data());
+    }
+
+    public function test_when_hiring_does_not_answer_the_estimate_is_shown_and_marked_until_it_does(): void
+    {
+        $estimate = $this->week();
+        $this->labor = [self::STORE => [self::WEEK => 22]];
+        $this->hiringStatus = 429;
+
+        $week = $this->week();
+        $this->assertTrue($week['final_labor_unavailable']);
+        $this->assertFalse($week['has_final_labor']);
+        $this->assertEquals($estimate['score'], $week['score']);
+
+        // Hiring is left alone for a minute, then the score corrects itself.
+        $this->hiringStatus = 200;
+        $url = '/api/stores/'.self::STORE.'/kpi/2026/12';
+        $this->getJson($url, $this->headers())->assertJsonPath('final_labor_unavailable', true);
+        $this->travel(61)->seconds();
+        $weeks = $this->getJson($url, $this->headers())->assertJsonPath('final_labor_unavailable', false)->json('store.weeks');
+        $this->assertEquals($estimate['score'] + 30, collect($weeks)->firstWhere('week_start', self::WEEK)['score']);
+
+        config(['services.hiring.base_url' => null]);
+        $this->assertTrue($this->week()['final_labor_unavailable'], 'nor does a missing setting stop the page');
     }
 }
