@@ -2,6 +2,7 @@
 
 namespace Database\Seeders;
 
+use App\Models\PerfectDay\TaskInstance;
 use App\Models\PerfectDay\TaskReportType;
 use App\Models\PerfectDay\TaskStep;
 use App\Models\PerfectDay\TaskStepChoice;
@@ -24,7 +25,8 @@ use Illuminate\Support\Facades\Schema;
  * from the first run on the head owns them. A new template gets its default triggers
  * at every active store. A store that has no trigger at all (a store created since)
  * gets the catalog's default triggers through seedStore(), which StoreCreatedHandler
- * calls too. Only schedules that are the same for every store are defaults; the per-store
+ * calls too. A template that `replaces` an old one takes over from it on the day after the run that
+ * creates it (see retireReplaced). Only schedules that are the same for every store are defaults; the per-store
  * old key schedules of the folded-in key templates come from `tasks:import-keys`.
  */
 class PerfectDayCatalogSeeder extends Seeder
@@ -68,6 +70,14 @@ class PerfectDayCatalogSeeder extends Seeder
 
                 $this->createChoices($template, $def, $templates);
 
+                $replaced = isset($def['replaces']) ? TaskTemplate::query()->where('slug', $def['replaces'])->first() : null;
+
+                if ($replaced !== null) {
+                    $this->takeOver($template, $replaced, $today);
+
+                    continue;
+                }
+
                 foreach ($def['triggers'] ?? [] as $triggerDef) {
                     foreach ($stores as $store) {
                         $this->ensureTrigger($template, $store, $triggerDef, $today);
@@ -75,10 +85,60 @@ class PerfectDayCatalogSeeder extends Seeder
                 }
             }
 
+            $this->retireReplaced($created, $catalog, $today);
+
             foreach ($bare as $store) {
                 $this->seedStore($store, $catalog);
             }
         });
+    }
+
+    /**
+     * A new template that replaces an old one keeps what the head set on it: its roles, its overseers and
+     * each store's schedule, from the day after today (today's old task is already on the list).
+     */
+    private function takeOver(TaskTemplate $template, TaskTemplate $replaced, string $today): void
+    {
+        $template->roles()->delete();
+        $template->roles()->createMany($replaced->roles()->get(['role_name'])->toArray());
+        $template->overseerRoles()->delete();
+        $template->overseerRoles()->createMany($replaced->overseerRoles()->get(['role_name'])->toArray());
+
+        $tomorrow = Carbon::parse($today)->addDay();
+
+        foreach (TaskTrigger::query()->with('weekDays')->where('template_id', $replaced->id)->get() as $old) {
+            $trigger = $old->replicate();
+            $trigger->template_id = $template->id;
+            $trigger->starts_at = $old->starts_at !== null && $old->starts_at->gt($tomorrow) ? $old->starts_at : $tomorrow;
+            $trigger->save();
+
+            foreach ($old->weekDays as $day) {
+                TaskTriggerWeekDay::query()->create(['trigger_id' => $trigger->id, 'iso_day' => $day->iso_day]);
+            }
+        }
+    }
+
+    /**
+     * The old template of the ones created in this run is switched off, never deleted: its answers stay in
+     * the history. Its tasks of the coming days that nobody started are cancelled, the new ones replace them.
+     *
+     * @param  array<string, TaskTemplate>  $created
+     * @param  array<int, array<string, mixed>>  $catalog
+     */
+    private function retireReplaced(array $created, array $catalog, string $today): void
+    {
+        $slugs = collect($catalog)->whereIn('slug', array_keys($created))->pluck('replaces')->filter()->unique();
+
+        foreach (TaskTemplate::query()->whereIn('slug', $slugs)->get() as $old) {
+            $old->update(['is_active' => false]);
+
+            TaskInstance::query()
+                ->where('template_id', $old->id)
+                ->where('status', 'open')
+                ->whereDate('business_date', '>', $today)
+                ->whereDoesntHave('results')
+                ->update(['status' => 'cancelled', 'cancelled_at' => now(), 'cancel_reason' => 'This task was split into smaller tasks.']);
+        }
     }
 
     /**
@@ -181,6 +241,10 @@ class PerfectDayCatalogSeeder extends Seeder
 
             if ($stepDef['exception'] !== null) {
                 $step->update(['exception_template_id' => ($templates[$stepDef['exception']] ?? throw new \LogicException("Unknown exception template {$stepDef['exception']}"))->id]);
+            }
+
+            if ($stepDef['only_if_yes'] !== null) {
+                $step->update(['only_if_yes_step_id' => TaskStep::query()->where('template_id', $template->id)->where('slug', $stepDef['only_if_yes'])->firstOrFail()->id]);
             }
 
             foreach ($stepDef['choices'] as $position => $choice) {
@@ -307,6 +371,8 @@ class PerfectDayCatalogSeeder extends Seeder
             'items' => [],
             // Slug of the template a flagged row or a failed check opens (it stays open until resolved).
             'exception' => null,
+            // Slug of the yes/no step of the same template that must be Yes for this one to be asked.
+            'only_if_yes' => null,
             'choices' => [],
         ], $o);
     }
@@ -315,6 +381,18 @@ class PerfectDayCatalogSeeder extends Seeder
     private function yesNo(string $slug, string $title, ?string $tip = null, bool $required = true): array
     {
         return $this->step($slug, $title, ['tip' => $tip, 'answer_type' => 'boolean', 'answer_required' => $required]);
+    }
+
+    /** The answer of a step that must be confirmed: one "Done" button. */
+    private function doneAnswer(): array
+    {
+        return ['answer_type' => 'choice', 'answer_required' => true, 'choices' => [['label' => 'Done']]];
+    }
+
+    /** Something to do and confirm, required. */
+    private function done(string $slug, string $title): array
+    {
+        return $this->step($slug, $title, $this->doneAnswer());
     }
 
     /** A step whose proof is a screenshot from a store camera tile. */
@@ -557,53 +635,89 @@ class PerfectDayCatalogSeeder extends Seeder
             ],
 
             // ───────────── Cash ─────────────
+            // Opening cash, one task per part. All four are due when the store opens and show in this order.
             [
-                'slug' => 'opening-cash',
-                'name' => 'Opening cash',
+                'slug' => 'opening-register-setup',
+                'replaces' => 'opening-cash',
+                'name' => 'Register setup',
                 'category' => 'cash',
                 'fill_mode' => 'store_once',
                 'overseers' => ['Store Manager'],
-                'description' => 'Count the safe and the closing envelopes, set the register float and make the deposit envelope.',
-                'tip' => 'Do the count with an employee next to you, and do not close the safe until every step is done.',
+                'description' => 'Prepare the drawer and verify the cash count.',
                 'steps' => [
-                    $this->step('register_worker_assigned', 'Assign who is working the register', [
-                        'tip' => 'Pick the employee, then take a screenshot of the register screen showing them assigned.',
+                    $this->done('register_screen_opened', 'Open the register screen'),
+                    $this->step('drawer_employee', 'Assign the employee to the drawer', [
                         'answer_type' => 'employee',
                         'answer_required' => true,
-                        'proof_type' => 'camera',
-                        'proof_required' => true,
-                        'camera_tile' => 'register',
                     ]),
-                    $this->shot('safe_count', 'Count the safe', 'boh', 'Screenshot from the BOH camera that shows the money you counted on the table.', [
-                        'answer_type' => 'money',
-                        'answer_required' => true,
-                    ]),
-                    $this->shot('safe_count_validated', 'Validate the safe count in the register', 'register', 'Screenshot of the register screen showing the same amount you counted.'),
-                    $this->yesNo('employee_present_safe_count', 'Was the employee with you during the count?', 'The count must be done together with an employee.'),
-                    $this->shot('closing_envelopes_count', 'Count last night\'s closing envelopes', 'boh', 'Screenshot from the BOH camera that shows the envelopes and the amounts written on them.', [
-                        'answer_type' => 'money',
-                        'answer_required' => true,
-                        'proof_multiple' => true,
-                    ]),
-                    $this->shot('closing_envelopes_validated', 'Validate the envelopes in the register', 'register', 'Screenshot of the register screen showing the envelopes validated.'),
-                    $this->yesNo('closing_envelopes_in_deposit', 'Did you put the envelopes in the deposit envelope?'),
-                    $this->step('safe_fund_kept', 'Keep the safe fund', [
-                        'tip' => 'Enter the amount left in the safe. It must equal the safe fund set for this store. If it does not, add a note that explains why.',
-                        'answer_type' => 'money',
-                        'answer_required' => true,
-                        'check_type' => 'equals_setting',
-                        'check_setting' => 'safe_fund',
-                    ]),
-                    $this->step('register_float_opened', 'Open the register on its float', [
-                        'tip' => 'Enter the amount the register opens with (the float is $50 unless the store has a different one). If it differs, add a note that explains why.',
+                    $this->shot('drawer_count', 'Count all the cash in the drawer on the register', 'register', 'Enter the drawer amount and add a photo of the register screen showing the drawer cash count. If the amount is not this store\'s register float, add a note that explains why.', [
                         'answer_type' => 'money',
                         'answer_required' => true,
                         'check_type' => 'equals_setting',
                         'check_setting' => 'register_float',
                     ]),
-                    $this->shot('deposit_envelope', 'Put all the money in the deposit envelope', 'boh', 'Screenshot from the BOH camera that shows the deposit envelope with the bank name and account ending written on it. This store\'s bank info is shown at the top of the task.'),
-                    $this->yesNo('deposit_back_in_safe', 'Is the deposit envelope back in the safe?'),
-                    $this->yesNo('bag_sealed', 'Did you seal the bag?'),
+                ],
+                'triggers' => [['type' => 'store_open', 'appear' => 30, 'late' => 30]],
+            ],
+            [
+                'slug' => 'opening-safe-verification',
+                'replaces' => 'opening-cash',
+                'name' => 'Safe verification',
+                'category' => 'cash',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'Count, verify and secure the safe funds.',
+                'steps' => [
+                    $this->done('safe_opened', 'Open the safe'),
+                    $this->step('safe_counted', 'Count all the money in the safe', [
+                        'tip' => 'Enter the amount you counted.',
+                        'answer_type' => 'money',
+                        'answer_required' => true,
+                    ]),
+                    $this->done('change_fund_entered', 'Enter the change fund on the register'),
+                    $this->shot('change_fund_verified', 'Check that the change fund amount is correct', 'register', 'Add a photo of the register screen showing the assigned change fund.', $this->doneAnswer()),
+                    $this->done('money_back_in_safe', 'Return the money to the safe'),
+                ],
+                'triggers' => [['type' => 'store_open', 'appear' => 30, 'late' => 30]],
+            ],
+            [
+                'slug' => 'opening-deposit',
+                'replaces' => 'opening-cash',
+                'name' => 'Deposit',
+                'category' => 'cash',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'Prepare and confirm the previous night\'s deposit.',
+                'steps' => [
+                    $this->done('closing_envelopes_counted', 'Count the closing envelopes from last night'),
+                    $this->shot('deposit_created', 'Create the deposit in the register', 'register', 'Add a photo of the register screen showing the deposit creation.', $this->doneAnswer()),
+                    $this->yesNo('had_tips', 'Did you have any tips?'),
+                    $this->step('tips_amount', 'How much were the tips?', [
+                        'answer_type' => 'money',
+                        'answer_required' => true,
+                        'only_if_yes' => 'had_tips',
+                    ]),
+                    $this->shot('deposit_total', 'Check the deposit total in the register', 'register', 'Enter the total deposit amount and add a photo of the register screen showing the verified total.', [
+                        'answer_type' => 'money',
+                        'answer_required' => true,
+                    ]),
+                    $this->done('deposit_total_correct', 'Confirm the deposit total is correct'),
+                    $this->done('all_cash_in_bag', 'Confirm all the cash is in the deposit bag'),
+                ],
+                'triggers' => [['type' => 'store_open', 'appear' => 30, 'late' => 30]],
+            ],
+            [
+                'slug' => 'opening-security-check',
+                'replaces' => 'opening-cash',
+                'name' => 'Final security check',
+                'category' => 'cash',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'Seal, inspect and secure the deposit bag.',
+                'steps' => [
+                    $this->done('bag_sealed', 'Seal the deposit bag'),
+                    $this->shot('bag_information', 'Check the information on the bag', 'boh', 'Add a photo of the deposit bag showing the correct information. This store\'s bank info is shown at the top of the task.', $this->doneAnswer()),
+                    $this->done('bag_in_safe', 'Put the deposit bag in the safe'),
                 ],
                 'triggers' => [['type' => 'store_open', 'appear' => 30, 'late' => 30]],
             ],

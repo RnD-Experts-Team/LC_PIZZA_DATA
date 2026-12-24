@@ -220,6 +220,8 @@ class TaskInstanceService
                 'item_value_label' => $s->item_value_label,
                 'item_second_label' => $s->item_second_label,
                 'item_flag_rule' => $s->item_flag_rule,
+                // Asked only when this yes/no step is answered Yes (null: always asked).
+                'only_if_yes_step_id' => $s->only_if_yes_step_id,
                 // The rows to fill (none for a free list, where the person adds them), with the expected value.
                 'items' => $s->answer_type === 'item_list' ? $this->itemRows($i, $s) : [],
                 // A shift step: the shifts that can be picked (open tasks only; a closed one shows its answer).
@@ -1432,6 +1434,11 @@ class TaskInstanceService
         $missing = [];
 
         foreach ($instance->steps as $step) {
+            // Asked only after a Yes that was not given: nothing to fill.
+            if ($step->only_if_yes_step_id !== null && $results->get($step->only_if_yes_step_id)?->value_boolean !== true) {
+                continue;
+            }
+
             $result = $results->get($step->id);
             $needs = [];
 
