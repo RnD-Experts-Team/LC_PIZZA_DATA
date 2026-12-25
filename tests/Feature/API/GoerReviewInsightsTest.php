@@ -106,6 +106,30 @@ class GoerReviewInsightsTest extends TestCase
         $this->assertNull($insights->forStore(self::STORE, CarbonImmutable::parse('2026-01-01')));
     }
 
+    public function test_the_history_is_always_whole_and_opens_any_review(): void
+    {
+        $this->seedThreeReviews();
+        $insights = app(GoerReviewInsights::class);
+
+        $march = $insights->forStore(self::STORE, CarbonImmutable::parse('2026-03-01'));
+        $this->assertSame([3, 2, 1], array_column($march['history'], 'report_number'));
+        $this->assertSame([1, 0, 0], array_column($march['history'], 'auto_fails'));
+        $this->assertSame([13.73, 0.0, null], array_column($march['history'], 'change'));
+        $this->assertSame('Image', $march['history'][2]['categories'][0]['name']);
+        $this->assertEqualsWithDelta(33.33, $march['history'][2]['categories'][0]['score'], 0.01);
+
+        $may = $insights->forStore(self::STORE, CarbonImmutable::parse('2026-07-31'), 2);
+        $this->assertSame([2, 1], [$may['review']['report_number'], $may['previous']['report_number']]);
+        $this->assertSame(2, $may['still_failing'][0]['failed_in_a_row']);
+        $this->assertNull($insights->forStore('03795-00013', CarbonImmutable::parse('2026-07-31'), 2));
+
+        // None of them in the range, and all of them after it.
+        $data = $insights->forStores([self::STORE], CarbonImmutable::parse('2025-01-01'), CarbonImmutable::parse('2025-12-31'));
+        $this->assertSame([0, '2026-07-01'], [$data['summary']['reviews'], $data['stores'][0]['last_review_date']]);
+        $this->assertSame([3, 2, 1], array_column($data['history'], 'report_number'));
+        $this->assertSame(self::STORE, $data['history'][0]['store']);
+    }
+
     public function test_many_stores_show_their_latest_review_in_the_range(): void
     {
         $this->seedThreeReviews();
@@ -147,6 +171,9 @@ class GoerReviewInsightsTest extends TestCase
             ->assertOk()
             ->assertJsonPath('goer_review.review.report_number', 3)
             ->assertJsonPath('goer_review.went_down.0.question', 'Sink');
+        $this->getJson('/api/reports/goer-review/'.self::STORE.'/2026-07-11?report_number=1', $this->headers())
+            ->assertOk()
+            ->assertJsonPath('goer_review.review.report_number', 1);
         $this->getJson('/api/reports/goer-review/03795-00015/2026-07-11', $this->headers())
             ->assertOk()
             ->assertExactJson(['goer_review' => null]);
