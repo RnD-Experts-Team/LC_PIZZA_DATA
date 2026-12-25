@@ -395,6 +395,16 @@ class PerfectDayCatalogSeeder extends Seeder
         return $this->step($slug, $title, $this->doneAnswer());
     }
 
+    /** What the old "Urgent Action Record" form asked for every action. @return array<int, array<string, mixed>> */
+    private function urgentActionSteps(): array
+    {
+        return [
+            $this->step('why', 'Why?', ['answer_type' => 'text', 'answer_required' => true]),
+            $this->step('manager_consulted', 'Which manager did you consult?', ['answer_type' => 'text', 'answer_required' => true, 'tip' => 'First and last name.']),
+            $this->step('proof', 'Proof', ['tip' => 'A photo or a screenshot, if there is one.', 'proof_type' => 'camera_or_photo', 'proof_multiple' => true, 'camera_tile' => 'any']),
+        ];
+    }
+
     /** A step whose proof is a screenshot from a store camera tile. */
     private function shot(string $slug, string $title, string $tile, ?string $tip, array $o = []): array
     {
@@ -1455,6 +1465,58 @@ class PerfectDayCatalogSeeder extends Seeder
                 ],
                 'triggers' => [['type' => 'report_it']],
             ],
+            // The old "Urgent Action Record" form: its four closings are one report with a type each.
+            [
+                'slug' => 'report-store-closed',
+                'icon' => 'clock',
+                'name' => 'Store or online closed',
+                'category' => 'store',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'You turned online ordering off, or the store opened late, closed early or closed.',
+                'steps' => $this->urgentActionSteps(),
+                'triggers' => [['type' => 'report_it']],
+                'report_types' => ['Closing online', 'Closing store early', 'Opening late', 'Closing restaurant'],
+            ],
+            [
+                'slug' => 'report-menu-change',
+                'icon' => 'clipboard-list',
+                'name' => 'Menu Manager change',
+                'category' => 'store',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'You changed something in Menu Manager. If you ran out of an item, use "Item turned off".',
+                'steps' => [
+                    $this->step('change', 'What did you change?', ['answer_type' => 'text', 'answer_required' => true]),
+                    ...$this->urgentActionSteps(),
+                ],
+                'triggers' => [['type' => 'report_it']],
+            ],
+            [
+                'slug' => 'report-urgent-blueline',
+                'icon' => 'shopping-cart',
+                'name' => 'Urgent BlueLine order',
+                'category' => 'ordering',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'You placed a BlueLine order outside your order day.',
+                'steps' => $this->urgentActionSteps(),
+                'triggers' => [['type' => 'report_it']],
+            ],
+            [
+                'slug' => 'report-pay-out',
+                'icon' => 'wallet',
+                'name' => 'Pay Out',
+                'category' => 'cash',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'You paid for something with cash from the store.',
+                'steps' => [
+                    $this->step('amount', 'How much?', ['answer_type' => 'money', 'answer_required' => true]),
+                    ...$this->urgentActionSteps(),
+                ],
+                'triggers' => [['type' => 'report_it']],
+            ],
             [
                 'slug' => 'report-money-owed',
                 'icon' => 'hand-coins',
@@ -1616,6 +1678,7 @@ class PerfectDayCatalogSeeder extends Seeder
                         'answer_type' => 'item_list', 'answer_required' => true, 'item_source' => 'free', 'item_value_label' => 'Quantity',
                     ]),
                     $this->yesNo('posted', 'Did you post it in Altametrics?'),
+                    ...$this->urgentActionSteps(),
                 ],
                 'triggers' => [['type' => 'report_it']],
             ],

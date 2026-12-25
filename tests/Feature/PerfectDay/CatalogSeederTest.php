@@ -523,7 +523,7 @@ class CatalogSeederTest extends TestCase
 
         $reports = TaskTemplate::query()->whereHas('triggers', fn ($q) => $q->where('type', 'report_it'))->orderBy('sort_order')->pluck('slug')->all();
         $this->assertSame([
-            'debrief', 'report-cash-pull-drop', 'report-free-item', 'report-voided-order', 'report-money-owed', 'report-item-turned-off', 'report-employee-transfer', 'report-call-off',
+            'debrief', 'report-cash-pull-drop', 'report-free-item', 'report-voided-order', 'report-store-closed', 'report-menu-change', 'report-urgent-blueline', 'report-pay-out', 'report-money-owed', 'report-item-turned-off', 'report-employee-transfer', 'report-call-off',
             'report-employee-note', 'report-sick-hours', 'report-inventory-transfer', 'report-waste', 'report-delivery-problem',
             'report-equipment-problem', 'report-temperature',
         ], $reports);
