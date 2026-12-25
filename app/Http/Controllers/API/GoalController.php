@@ -43,7 +43,7 @@ class GoalController extends Controller
             'goal'            => $v['goal'],
         ]);
 
-        return response()->json($goal, 201);
+        return response()->json($goal->load('metric'), 201);
     }
 
     public function update(UpdateGoalRequest $request, string $store_id, Goal $goal): JsonResponse
