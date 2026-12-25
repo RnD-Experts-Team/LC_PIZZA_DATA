@@ -27,6 +27,7 @@ class GoerReview extends Model
     ];
 
     protected $casts = [
+        'report_number' => 'integer',
         'review_date' => 'date',
         'started_at' => 'datetime',
         'ended_at' => 'datetime',

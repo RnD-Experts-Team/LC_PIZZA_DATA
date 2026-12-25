@@ -21,14 +21,20 @@ class GoerReviewInsights
 {
     private const SELF_ASSESSMENT = 'Self Assessment';
 
-    /** The store's latest review up to $day, in full; null when it has none. */
-    public function forStore(string $store, CarbonImmutable $day): ?array
+    /**
+     * The store's latest review up to $day in full, or the one with $reportNumber;
+     * null when there is none. `history` is always every review of the store.
+     */
+    public function forStore(string $store, CarbonImmutable $day, ?int $reportNumber = null): ?array
     {
-        $reviews = $this->reviews([$store], $day)->get();
-        $review = $reviews->first();
+        $all = $this->reviews([$store])->get();
+        $review = $all->first(fn (GoerReview $r): bool => $reportNumber === null
+            ? $r->review_date->lte($day)
+            : $r->report_number === $reportNumber);
         if (! $review) {
             return null;
         }
+        $reviews = $all->slice($all->search($review))->values();
 
         $sameForm = $reviews->where('form_name', $review->form_name)->values();
         $previous = $sameForm->get(1);
@@ -60,19 +66,23 @@ class GoerReviewInsights
             'went_up' => $items('went_up'),
             'still_failing' => $items('still_failing'),
             'not_compared' => $items('not_compared'),
-            'history' => $reviews->map($this->head(...))->all(),
+            'history' => $this->history($all),
         ];
     }
 
     /**
      * Many stores over a range: each store's latest review inside it, and what
      * the stores have in common on the form in use at the end of the range.
+     * `history` is every review of these stores, whatever the range.
      *
      * @param list<string> $stores
      */
     public function forStores(array $stores, CarbonImmutable $start, CarbonImmutable $end): array
     {
-        $byStore = $this->reviews($stores, $end)->get()->groupBy('store_number');
+        $all = $this->reviews($stores)->get()->groupBy('store_number');
+        $byStore = $all
+            ->map(fn (Collection $reviews): Collection => $reviews->filter(fn (GoerReview $r): bool => $r->review_date->lte($end))->values())
+            ->filter->isNotEmpty();
         $inRange = $byStore->flatten(1)->filter(fn (GoerReview $r): bool => $r->review_date->gte($start));
 
         $pairs = [];
@@ -92,7 +102,7 @@ class GoerReviewInsights
                 $rows[] = [
                     'store' => $store,
                     'review' => null,
-                    'last_review_date' => $byStore->get($store)?->first()->review_date->toDateString(),
+                    'last_review_date' => $all->get($store)?->first()->review_date->toDateString(),
                 ];
 
                 continue;
@@ -128,8 +138,7 @@ class GoerReviewInsights
                 'stores_reviewed' => count($pairs),
                 'average_score' => $this->average($inRange->pluck('score')),
                 'average_points_score' => $this->average($inRange->pluck('points_score')),
-                'auto_failed' => $answers === [] ? 0 : GoerReviewAnswer::whereIn('goer_review_id', $inRange->pluck('id'))
-                    ->where('is_auto_fail', true)->distinct()->count('goer_review_id'),
+                'auto_failed' => $inRange->where('auto_fails', '>', 0)->count(),
             ],
             'stores' => $rows,
             'form' => $form,
@@ -139,15 +148,19 @@ class GoerReviewInsights
                 $questions,
                 fn (array $q): bool => $q['failing'] + $q['went_down'] + $q['went_up'] > 0,
             )),
+            'history' => $all->flatMap(fn (Collection $reviews, string $store): array => array_map(
+                fn (array $review): array => ['store' => $store] + array_diff_key($review, ['categories' => true]),
+                $this->history($reviews),
+            ))->values()->all(),
         ];
     }
 
-    /** @param list<string> $stores */
-    private function reviews(array $stores, CarbonImmutable $until): Builder
+    /** Newest first. @param list<string> $stores */
+    private function reviews(array $stores): Builder
     {
         return GoerReview::with('categories')
+            ->withCount(['answers as auto_fails' => fn (Builder $q) => $q->where('is_auto_fail', true)])
             ->whereIn('store_number', $stores)
-            ->whereDate('review_date', '<=', $until->toDateString())
             ->where('review_type', '!=', self::SELF_ASSESSMENT)
             ->orderByDesc('started_at')
             ->orderByDesc('id');
@@ -172,7 +185,30 @@ class GoerReviewInsights
             // Printed as "FAIL 0.00%" on the older form; the score has its own field.
             'rating' => trim((string) preg_replace('/\s*[\d.]+%$/', '', $review->rating)),
             'points_score' => $review->points_score,
+            'auto_fails' => $review->auto_fails,
         ];
+    }
+
+    /**
+     * Each review with its change since the one before it on the same form.
+     *
+     * @param Collection<int, GoerReview> $reviews one store's, newest first
+     */
+    private function history(Collection $reviews): array
+    {
+        return $reviews->values()->map(function (GoerReview $review, int $i) use ($reviews): array {
+            $previous = $reviews->slice($i + 1)->firstWhere('form_name', $review->form_name);
+
+            return $this->head($review) + [
+                'change' => $previous ? round($review->points_score - $previous->points_score, 2) : null,
+                'form_name' => $review->form_name,
+                'auditor' => $review->auditor,
+                'categories' => $review->categories->map(fn ($c): array => [
+                    'name' => $c->name,
+                    'score' => $c->score === null ? null : (float) $c->score,
+                ])->all(),
+            ];
+        })->all();
     }
 
     /** The categories, the ones losing the most points first. */

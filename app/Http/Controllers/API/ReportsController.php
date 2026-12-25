@@ -469,12 +469,16 @@ class ReportsController extends Controller
         ];
     }
 
-    /** The store's latest GOER review up to the date, null when it has none. */
-    public function goerReviewReport(string $store, string $date): JsonResponse
+    /** The store's latest GOER review up to the date, or the one asked for by ?report_number=; null when there is none. */
+    public function goerReviewReport(Request $request, string $store, string $date): JsonResponse
     {
         $this->validateInputs($store, $date);
+        $request->validate(['report_number' => 'nullable|integer']);
+        $reportNumber = $request->filled('report_number') ? $request->integer('report_number') : null;
 
-        return response()->json(['goer_review' => $this->goerReviews->forStore($store, CarbonImmutable::parse($date)->startOfDay())]);
+        return response()->json([
+            'goer_review' => $this->goerReviews->forStore($store, CarbonImmutable::parse($date)->startOfDay(), $reportNumber),
+        ]);
     }
 
     public function customerServiceReport(string $store, string $date): JsonResponse
