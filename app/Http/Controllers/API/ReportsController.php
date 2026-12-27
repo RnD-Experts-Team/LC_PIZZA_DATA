@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers\API;
 
 use App\Support\OrderBuckets;
+use App\Support\ScoreGoalMetrics;
 use App\Http\Controllers\API\Concerns\BuildsBusinessReports;
 use App\Http\Controllers\Controller;
 use App\Models\Aggregation\HourlyStoreSummary;
@@ -206,18 +207,7 @@ class ReportsController extends Controller
     ];
 
     /** goal_metric_id for each scored metric. */
-    private const SCORE_GOAL_METRIC_IDS = [
-        'sales' => 4,
-        'normal_hours' => 9,
-        'normal_hours_floor' => 17,
-        'normal_hours_ceil' => 18,
-        'overtime_hours' => 10,
-        'portal' => 11,
-        'hnr' => 12,
-        'orders_vs_sales' => 15,
-        'labor_floor' => 19,
-        'labor_ceil' => 20,
-    ];
+    private const SCORE_GOAL_METRIC_IDS = ScoreGoalMetrics::IDS;
 
     /** Dates on/after this use the floor/ceil normal-hours formula. */
     private const NORMAL_HOURS_NEW_CUTOFF = '2026-06-30';

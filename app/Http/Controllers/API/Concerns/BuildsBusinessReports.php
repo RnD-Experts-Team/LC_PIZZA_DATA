@@ -21,6 +21,7 @@ use App\Models\Store;
 use App\Models\TransferInOut;
 use App\Services\Analytics\EmployeeReportService;
 use App\Services\Database\DatabaseRouter;
+use App\Services\Goals\GoalScoreCache;
 use App\Services\Kpi\HiringLaborClient;
 use App\Support\OrderBuckets;
 use Carbon\CarbonImmutable;
@@ -254,7 +255,7 @@ trait BuildsBusinessReports
     {
         $key = $weekStart->toDateString();
 
-        $cacheKey = "kpi:week-scores:{$key}:" . ($store ?? 'all');
+        $cacheKey = GoalScoreCache::weekScoresKey($key, $store);
         $scores = Cache::get($cacheKey);
 
         if ($scores === null) {
@@ -299,12 +300,14 @@ trait BuildsBusinessReports
         $stores = $this->businessStores($input['stores'], $start, $end);
 
         // "v3": debriefs gained `ratings` (v2: percentages went to 3 decimals); older cached answers are not reused.
+        // The goals version changes when goals are saved, so a score never outlives the goals it was built on.
         $key = sprintf(
-            'business:v3:%s:%s:%s:%s',
+            'business:v3:%s:%s:%s:%s:g%s',
             $section,
             md5(implode(',', $stores)),
             $start->toDateString(),
-            $end->toDateString()
+            $end->toDateString(),
+            GoalScoreCache::version()
         );
         $ttl ??= $end->lt(CarbonImmutable::today()) ? self::BUSINESS_PAST_TTL : self::BUSINESS_LIVE_TTL;
 

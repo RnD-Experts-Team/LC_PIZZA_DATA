@@ -9,6 +9,7 @@ use App\Http\Controllers\API\{
     TagController,
     GoalMetricController,
     GoalController,
+    GoalBulkController,
     GoToCallController,
     InventoryController,
     CleaningReviewController,
@@ -214,6 +215,12 @@ Route::prefix('goal-metrics')->middleware(['throttle:api', 'auth.token.store'])-
     Route::get('/', [GoalMetricController::class, 'index']);
     Route::post('/', [GoalMetricController::class, 'store']);
     Route::delete('/{goalMetric}', [GoalMetricController::class, 'destroy']);
+});
+
+// Many stores at once (the Goals page). pizzasys reads the stores from ?stores= and from store_ids in the body.
+Route::prefix('goals')->middleware(['throttle:api', 'auth.token.store'])->group(function () {
+    Route::get('/', [GoalBulkController::class, 'index']);
+    Route::post('bulk', [GoalBulkController::class, 'save']);
 });
 
 Route::prefix('stores/{store_id}/goals')->middleware(['throttle:api', 'auth.token.store'])->group(function () {
