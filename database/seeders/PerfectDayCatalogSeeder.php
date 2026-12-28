@@ -12,6 +12,7 @@ use App\Models\PerfectDay\TaskTemplateRole;
 use App\Models\PerfectDay\TaskTrigger;
 use App\Models\PerfectDay\TaskTriggerWeekDay;
 use App\Models\Store;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Seeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -25,8 +26,9 @@ use Illuminate\Support\Facades\Schema;
  * from the first run on the head owns them. A new template gets its default triggers
  * at every active store. A store that has no trigger at all (a store created since)
  * gets the catalog's default triggers through seedStore(), which StoreCreatedHandler
- * calls too. A template that `replaces` an old one takes over from it on the day after the run that
- * creates it (see retireReplaced). Only schedules that are the same for every store are defaults; the per-store
+ * calls too. A template that `replaces` an old one takes over from its next one at each store that is not due
+ * yet and nobody started: today's, or tomorrow's where today's is past (see swappable). Only schedules that are the
+ * same for every store are defaults; the per-store
  * old key schedules of the folded-in key templates come from `tasks:import-keys`.
  */
 class PerfectDayCatalogSeeder extends Seeder
@@ -85,7 +87,7 @@ class PerfectDayCatalogSeeder extends Seeder
                 }
             }
 
-            $this->retireReplaced($created, $catalog, $today);
+            $this->retireReplaced($created, $catalog);
 
             foreach ($bare as $store) {
                 $this->seedStore($store, $catalog);
@@ -95,7 +97,7 @@ class PerfectDayCatalogSeeder extends Seeder
 
     /**
      * A new template that replaces an old one keeps what the head set on it: its roles, its overseers and
-     * each store's schedule, from the day after today (today's old task is already on the list).
+     * each store's schedule. It starts with the store's next old task that can be swapped.
      */
     private function takeOver(TaskTemplate $template, TaskTemplate $replaced, string $today): void
     {
@@ -104,12 +106,13 @@ class PerfectDayCatalogSeeder extends Seeder
         $template->overseerRoles()->delete();
         $template->overseerRoles()->createMany($replaced->overseerRoles()->get(['role_name'])->toArray());
 
-        $tomorrow = Carbon::parse($today)->addDay();
+        $swappable = $this->swappable($replaced)->whereNotNull('trigger_id')->groupBy('trigger_id')->selectRaw('trigger_id, min(business_date) as first_date')->pluck('first_date', 'trigger_id');
 
         foreach (TaskTrigger::query()->with('weekDays')->where('template_id', $replaced->id)->get() as $old) {
             $trigger = $old->replicate();
             $trigger->template_id = $template->id;
-            $trigger->starts_at = $old->starts_at !== null && $old->starts_at->gt($tomorrow) ? $old->starts_at : $tomorrow;
+            $from = isset($swappable[$old->id]) ? Carbon::parse($swappable[$old->id]) : Carbon::parse($today)->addDay();
+            $trigger->starts_at = $old->starts_at !== null && $old->starts_at->gt($from) ? $old->starts_at : $from;
             $trigger->save();
 
             foreach ($old->weekDays as $day) {
@@ -119,25 +122,33 @@ class PerfectDayCatalogSeeder extends Seeder
     }
 
     /**
+     * The old template's tasks that are not due yet and nobody started: the new ones take their place. Told by
+     * the hour, not by the date: in the evening the server's date is already the store's tomorrow.
+     */
+    private function swappable(TaskTemplate $replaced): Builder
+    {
+        return TaskInstance::query()
+            ->where('template_id', $replaced->id)
+            ->where('status', 'open')
+            ->where('due_at', '>', now())
+            ->whereDoesntHave('results');
+    }
+
+    /**
      * The old template of the ones created in this run is switched off, never deleted: its answers stay in
-     * the history. Its tasks of the coming days that nobody started are cancelled, the new ones replace them.
+     * the history. Its coming tasks that nobody started are cancelled, the new ones replace them.
      *
      * @param  array<string, TaskTemplate>  $created
      * @param  array<int, array<string, mixed>>  $catalog
      */
-    private function retireReplaced(array $created, array $catalog, string $today): void
+    private function retireReplaced(array $created, array $catalog): void
     {
         $slugs = collect($catalog)->whereIn('slug', array_keys($created))->pluck('replaces')->filter()->unique();
 
         foreach (TaskTemplate::query()->whereIn('slug', $slugs)->get() as $old) {
             $old->update(['is_active' => false]);
 
-            TaskInstance::query()
-                ->where('template_id', $old->id)
-                ->where('status', 'open')
-                ->whereDate('business_date', '>', $today)
-                ->whereDoesntHave('results')
-                ->update(['status' => 'cancelled', 'cancelled_at' => now(), 'cancel_reason' => 'This task was split into smaller tasks.']);
+            $this->swappable($old)->update(['status' => 'cancelled', 'cancelled_at' => now(), 'cancel_reason' => 'This task was split into smaller tasks.']);
         }
     }
 
@@ -808,46 +819,64 @@ class PerfectDayCatalogSeeder extends Seeder
                 'triggers' => [['type' => 'report_it']],
                 'report_types' => [['label' => 'Drop'], ['label' => 'Pull', 'approvals' => ['Upper MGMT']]],
             ],
+            // Closing cash, one task per part. All three are due when the store closes and show in this order.
             [
-                'slug' => 'closing-cash',
-                'name' => 'Closing cash',
+                'slug' => 'closing-register',
+                'replaces' => 'closing-cash',
+                'name' => 'Close register',
                 'category' => 'cash',
                 'fill_mode' => 'store_once',
                 'overseers' => ['Store Manager'],
-                'description' => 'Count the tips, close the register on its float, take the envelopes and unassign the safe.',
-                'tip' => 'Do the closing with an employee next to you.',
+                'description' => 'Drop the tips, unassign the drawer and do the end-of-day closing.',
                 'steps' => [
-                    $this->step('tips', 'How much were the tips?', [
-                        'tip' => 'Enter the total tips of the day.',
+                    $this->yesNo('had_tips', 'Did you have any tips?'),
+                    $this->step('tips_amount', 'How much were the tips?', [
+                        'answer_type' => 'money',
+                        'answer_required' => true,
+                        'only_if_yes' => 'had_tips',
+                    ]),
+                    $this->step('tip_drop', 'Complete a tip drop with this amount', $this->doneAnswer() + ['only_if_yes' => 'had_tips']),
+                    $this->shot('drawer_unassigned', 'Unassign the drawer', 'register', 'Enter the drawer cash amount and add a photo of the register screen showing the drawer unassigned.', [
                         'answer_type' => 'money',
                         'answer_required' => true,
                     ]),
-                    $this->step('cash_pull', 'Did you need a cash pull?', [
-                        'tip' => 'Pick "Cash pulled" if the register had too much cash, and enter the amount in the next step.',
-                        'answer_type' => 'choice',
-                        'answer_required' => true,
-                        'choices' => [
-                            ['label' => 'No pull needed'],
-                            ['label' => 'Cash pulled'],
-                        ],
-                    ]),
-                    $this->step('cash_pull_amount', 'Cash pull amount', [
-                        'tip' => 'Only if you pulled cash.',
-                        'answer_type' => 'money',
-                    ]),
-                    $this->shot('register_closed', 'Assign and close the register on its float', 'register', 'Screenshot of the register screen showing the register closed. Enter the amount it closes with: the float ($50 unless the store has a different one). If it differs, add a note.', [
+                    $this->shot('end_of_day_closed', 'Complete the end-of-day closing', 'register', 'Add a photo of the register screen showing the end-of-day closing.', $this->doneAnswer()),
+                    $this->yesNo('cash_pull', 'Did you need a cash pull?'),
+                    $this->step('cash_pull_amount', 'How much was the cash pull?', [
                         'answer_type' => 'money',
                         'answer_required' => true,
-                        'check_type' => 'equals_setting',
-                        'check_setting' => 'register_float',
+                        'only_if_yes' => 'cash_pull',
                     ]),
-                    $this->shot('eod_envelopes_counted', 'Take the end-of-day envelopes', 'boh', 'Screenshot from the BOH camera that shows the envelopes and the amounts written on them.', [
-                        'answer_type' => 'boolean',
+                ],
+                'triggers' => [['type' => 'store_close', 'appear' => 60, 'late' => 30]],
+            ],
+            [
+                'slug' => 'closing-safe',
+                'replaces' => 'closing-cash',
+                'name' => 'Close safe',
+                'category' => 'cash',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'Unassign the safe and record its total.',
+                'steps' => [
+                    $this->shot('safe_unassigned', 'Unassign the safe', 'register', 'Enter the total safe amount and add a photo of the register screen showing the safe unassigned.', [
+                        'answer_type' => 'money',
                         'answer_required' => true,
-                        'proof_multiple' => true,
                     ]),
-                    $this->shot('eod_envelopes_validated', 'Validate the envelopes in the register', 'register', 'Screenshot of the register screen showing the envelopes validated.'),
-                    $this->shot('safe_unassigned', 'Unassign the safe', 'register', 'Screenshot of the register screen showing the safe unassigned.'),
+                ],
+                'triggers' => [['type' => 'store_close', 'appear' => 60, 'late' => 30]],
+            ],
+            [
+                'slug' => 'closing-security-check',
+                'replaces' => 'closing-cash',
+                'name' => 'Closing security check',
+                'category' => 'cash',
+                'fill_mode' => 'store_once',
+                'overseers' => ['Store Manager'],
+                'description' => 'Lock the closing envelopes in the safe.',
+                'steps' => [
+                    $this->done('envelopes_in_safe', 'Put all the closing envelopes inside the safe'),
+                    $this->done('safe_secured', 'Close the safe and make sure it is secure'),
                 ],
                 'triggers' => [['type' => 'store_close', 'appear' => 60, 'late' => 30]],
             ],
