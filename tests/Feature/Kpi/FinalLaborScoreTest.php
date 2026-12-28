@@ -47,7 +47,9 @@ class FinalLaborScoreTest extends ApiTestCase
             'migrations/2026_06_16_132130_create_transfer_in_outs_table.php',
             'migrations/2026_06_16_133248_create_inventory_orders_table.php',
             'migrations/2026_09_02_000001_create_hnr_plus_items_table.php',
+            'migrations/2026_12_23_000001_create_goer_reviews_tables.php',
             'migrations/2026_12_23_100000_create_kpi_tables.php',
+            'migrations/2026_12_28_100000_add_lc_audits_to_kpi.php',
         ])])->assertExitCode(0);
 
         for ($day = CarbonImmutable::parse(self::WEEK)->subWeeks(6); $day->lte(CarbonImmutable::parse(self::WEEK)->addDays(6)); $day = $day->addDay()) {

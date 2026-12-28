@@ -17,6 +17,10 @@ use Illuminate\Validation\ValidationException;
 /** Disputes of one line of a store's weekly score. */
 class ScoreDisputeController extends Controller
 {
+    public function __construct(private readonly KpiService $kpi)
+    {
+    }
+
     /** GET /score-disputes[?pending=1]: every store's, newest first */
     public function index(Request $request): JsonResponse
     {
@@ -27,11 +31,11 @@ class ScoreDisputeController extends Controller
             ->orderByDesc('id')
             ->paginate((int) $request->integer('per_page', 50));
 
-        return response()->json($disputes->through(fn (ScoreDispute $d): array => $d->present()));
+        return response()->json($disputes->setCollection(collect($this->kpi->presentDisputes($disputes->getCollection()))));
     }
 
     /** POST /stores/{store_id}/score-disputes (multipart): one line of one week */
-    public function store(StoreScoreDisputeRequest $request, ReportsController $reports, KpiService $kpi, string $store_id): JsonResponse
+    public function store(StoreScoreDisputeRequest $request, ReportsController $reports, string $store_id): JsonResponse
     {
         $v = $request->validated();
         $week = $reports->weekStoreScores(CarbonImmutable::parse($v['week_start']), $store_id)[$store_id] ?? null;
@@ -40,12 +44,9 @@ class ScoreDisputeController extends Controller
             throw ValidationException::withMessages(['week_start' => 'This store has no score for that week.']);
         }
 
-        $score = $kpi->finalWeek($week, collect());
-        $lost = $v['line'] === ScoreDispute::NON_NEGOTIABLE
-            ? $score['non_negotiable']['penalty']
-            : (collect($score['lines'])->firstWhere('key', $v['line'])['lost'] ?? null);
+        $line = $this->kpi->disputedLine($week, $v['line']);
 
-        if ($lost === null || $lost <= 0) {
+        if ($line === null || $line['lost'] <= 0) {
             throw ValidationException::withMessages(['line' => 'That week lost no points on this line.']);
         }
 
@@ -70,7 +71,7 @@ class ScoreDisputeController extends Controller
             return $dispute;
         });
 
-        return response()->json($dispute->present(), 201);
+        return response()->json($dispute->present($line), 201);
     }
 
     /** PUT /score-disputes/{dispute}/decision {approved_percent, category?, note?}: 0 rejects; can be decided again */
@@ -92,6 +93,6 @@ class ScoreDisputeController extends Controller
             'decided_at' => now(),
         ]);
 
-        return response()->json($row->present());
+        return response()->json($this->kpi->presentDisputes(collect([$row]))[0]);
     }
 }

@@ -8,6 +8,9 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 /** One Little Caesars review of a store (GOER, or Top Ops before 2026). */
 class GoerReview extends Model
 {
+    /** The type of a review the store did itself; the others are Little Caesars' own. */
+    public const SELF_ASSESSMENT = 'Self Assessment';
+
     protected $fillable = [
         'store_number',
         'report_number',

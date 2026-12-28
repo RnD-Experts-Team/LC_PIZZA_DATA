@@ -19,7 +19,6 @@ use Illuminate\Support\Collection;
  */
 class GoerReviewInsights
 {
-    private const SELF_ASSESSMENT = 'Self Assessment';
 
     /**
      * The store's latest review up to $day in full, or the one with $reportNumber;
@@ -161,7 +160,7 @@ class GoerReviewInsights
         return GoerReview::with('categories')
             ->withCount(['answers as auto_fails' => fn (Builder $q) => $q->where('is_auto_fail', true)])
             ->whereIn('store_number', $stores)
-            ->where('review_type', '!=', self::SELF_ASSESSMENT)
+            ->where('review_type', '!=', GoerReview::SELF_ASSESSMENT)
             ->orderByDesc('started_at')
             ->orderByDesc('id');
     }

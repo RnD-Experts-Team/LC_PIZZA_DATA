@@ -62,14 +62,20 @@ class ScoreDispute extends Model
         return ($this->approved_percent ?? 0) / 100;
     }
 
-    /** @return array<string, mixed> */
-    public function present(): array
+    /**
+     * @param  array{label: string, lost: float, max: ?float}|null  $line  the disputed line as it scores now (KpiService::disputedLine())
+     * @return array<string, mixed>
+     */
+    public function present(?array $line): array
     {
         return [
             'id' => $this->id,
             'store' => $this->store_id,
             'week_start' => $this->week_start,
             'line' => $this->line,
+            'label' => $line['label'] ?? null,
+            'lost' => $line['lost'] ?? null,
+            'max' => $line['max'] ?? null,
             'category' => $this->category,
             'reason' => $this->reason,
             'status' => match (true) {

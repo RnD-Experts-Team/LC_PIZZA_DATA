@@ -3,6 +3,7 @@
 namespace App\Services\Kpi;
 
 use App\Models\Kpi\KpiDoubler;
+use App\Models\Kpi\KpiLcAuditAmount;
 use App\Models\Kpi\KpiManagerWeek;
 use App\Models\Kpi\KpiWeekOverride;
 use App\Models\Store;
@@ -71,6 +72,28 @@ class KpiPeriodService
                 KpiDoubler::query()->create(['year' => $year, 'period' => $period, 'user_id' => $userId]);
             }
         });
+    }
+
+    /** Sets the LC Audit dollars of these people from this period on; everyone else keeps theirs. @param list<array{user_id: int, amount: float}> $amounts */
+    public function setLcAuditAmounts(int $year, int $period, array $amounts): void
+    {
+        DB::transaction(function () use ($year, $period, $amounts) {
+            foreach ($amounts as $row) {
+                KpiLcAuditAmount::query()->updateOrCreate(
+                    ['year' => $year, 'period' => $period, 'user_id' => $row['user_id']],
+                    ['amount' => $row['amount']]
+                );
+            }
+        });
+    }
+
+    /** Everyone's LC Audit dollars in the period: the last set in it or before it. @return Collection<int, float> by user id */
+    public function lcAuditAmounts(int $year, int $period): Collection
+    {
+        return KpiLcAuditAmount::query()
+            ->where(fn ($q) => $q->where('year', '<', $year)->orWhere(fn ($q) => $q->where('year', $year)->where('period', '<=', $period)))
+            ->orderBy('year')->orderBy('period')
+            ->pluck('amount', 'user_id');
     }
 
     /**

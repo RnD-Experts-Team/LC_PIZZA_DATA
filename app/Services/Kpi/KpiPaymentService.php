@@ -33,6 +33,7 @@ class KpiPaymentService
                 KpiPayment::query()->create(
                     ['year' => $year, 'period' => $period, 'version' => $version, 'saved_by_user_id' => $savedBy]
                     + array_intersect_key($manager, array_flip(['user_id', 'position', 'base', 'flex', 'bonus', 'kpi']))
+                    + ['lc_audit' => $manager['lc_audit']['earned']]
                 );
             }
 
@@ -51,7 +52,7 @@ class KpiPaymentService
             'saved_at' => $rows[0]->created_at,
             'saved_by' => ['user_id' => $rows[0]->saved_by_user_id, 'name' => $names[$rows[0]->saved_by_user_id] ?? null],
             'managers' => $rows->map(fn (KpiPayment $p): array => ['name' => $names[$p->user_id] ?? null]
-                + $p->only(['user_id', 'position', 'base', 'flex', 'bonus', 'kpi']))->sortBy('name')->values()->all(),
+                + $p->only(['user_id', 'position', 'base', 'flex', 'bonus', 'kpi', 'lc_audit']))->sortBy('name')->values()->all(),
         ])->values()->all();
     }
 }
