@@ -24,6 +24,8 @@ class CatalogSeederTest extends TestCase
 
     private const OPENING = ['opening-register-setup', 'opening-safe-verification', 'opening-deposit', 'opening-security-check'];
 
+    private const CLOSING = ['closing-register', 'closing-safe', 'closing-security-check'];
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -109,7 +111,7 @@ class CatalogSeederTest extends TestCase
         // Create-only: the head's pick stays, and so does an icon the head cleared.
         $this->assertSame('wallet', $this->template('report-money-owed')->icon);
         $this->assertNull($this->template('report-sick-hours')->icon);
-        $this->assertNull($this->template('closing-cash')->icon);
+        $this->assertNull($this->template('closing-register')->icon);
     }
 
     public function test_a_second_run_does_not_rewrite_triggers_or_duplicate_week_days(): void
@@ -218,7 +220,7 @@ class CatalogSeederTest extends TestCase
         // Only the first store has it, at an hour its head picked.
         TaskTrigger::query()->create(['template_id' => $old->id, 'store_id' => '03795-00001', 'type' => 'store_open', 'offset_minutes' => 45, 'appear_before_minutes' => 10, 'starts_at' => '2026-01-01', 'is_active' => true]);
         TaskTrigger::query()->create(['template_id' => TaskTemplate::factory()->create()->id, 'store_id' => '03795-00002', 'type' => 'store_close', 'starts_at' => '2026-01-01', 'is_active' => true]);
-        $task = fn (string $date) => TaskInstance::factory()->create(['template_id' => $old->id, 'store_id' => '03795-00001', 'business_date' => $date, 'status' => 'open', 'occurrence_key' => 'open:'.$date]);
+        $task = fn (string $date) => TaskInstance::factory()->create(['due_at' => $date === now()->toDateString() ? now()->subHour() : now()->addDay(), 'template_id' => $old->id, 'store_id' => '03795-00001', 'business_date' => $date, 'status' => 'open', 'occurrence_key' => 'open:'.$date]);
         $today = $task(now()->toDateString());
         $tomorrow = $task(now()->addDay()->toDateString());
 
@@ -236,6 +238,69 @@ class CatalogSeederTest extends TestCase
             $this->assertSame(['03795-00001', 45, 10], [$trigger->store_id, $trigger->offset_minutes, $trigger->appear_before_minutes]);
             $this->assertSame(now()->addDay()->toDateString(), $trigger->starts_at->toDateString());
         }
+    }
+
+    public function test_the_closing_tasks_start_today_where_the_old_one_is_not_due_or_started(): void
+    {
+        $stores = ['03795-00001', '03795-00002', '03795-00003', '03795-00004'];
+        $this->addStores(...$stores);
+        $old = TaskTemplate::factory()->create(['slug' => 'closing-cash', 'name' => 'Closing cash', 'is_active' => true]);
+        $step = TaskStep::factory()->create(['template_id' => $old->id]);
+        $tasks = [];
+
+        // Still ahead, already due, already started; the last store has none today.
+        foreach (['03795-00001' => 3, '03795-00002' => -1, '03795-00003' => 3, '03795-00004' => null] as $store => $hours) {
+            $trigger = TaskTrigger::query()->create(['template_id' => $old->id, 'store_id' => $store, 'type' => 'store_close', 'starts_at' => '2026-01-01', 'is_active' => true]);
+
+            if ($hours !== null) {
+                $tasks[$store] = TaskInstance::factory()->create(['template_id' => $old->id, 'trigger_id' => $trigger->id, 'store_id' => $store, 'business_date' => now()->toDateString(), 'due_at' => now()->addHours($hours), 'status' => 'open']);
+            }
+        }
+
+        $tasks['03795-00003']->results()->create(['step_id' => $step->id, 'user_id' => 1, 'value_number' => 5]);
+
+        $this->runSeeder();
+        $this->runSeeder();
+
+        $this->assertFalse($old->fresh()->is_active);
+        $this->assertSame(['cancelled', 'open', 'open'], array_map(fn (TaskInstance $task) => $task->fresh()->status, array_values($tasks)));
+
+        foreach (self::CLOSING as $slug) {
+            $starts = TaskTrigger::query()->where('template_id', $this->template($slug)->id)->orderBy('store_id')->get()->map(fn (TaskTrigger $t) => $t->starts_at->toDateString())->all();
+            $tomorrow = now()->addDay()->toDateString();
+            $this->assertSame([now()->toDateString(), $tomorrow, $tomorrow, $tomorrow], $starts, $slug);
+        }
+    }
+
+    public function test_an_evening_run_swaps_tonights_closing(): void
+    {
+        // 8:30 pm in New York on the 28th; the server is already on the 29th.
+        $this->travelTo('2026-12-29 01:30:00');
+        $this->addStores('03795-00001');
+        $old = TaskTemplate::factory()->create(['slug' => 'closing-cash', 'is_active' => true]);
+        $trigger = TaskTrigger::query()->create(['template_id' => $old->id, 'store_id' => '03795-00001', 'type' => 'store_close', 'starts_at' => '2026-01-01', 'is_active' => true]);
+
+        foreach (['2026-12-28' => '2026-12-29 04:00:00', '2026-12-29' => '2026-12-30 04:00:00'] as $date => $due) {
+            TaskInstance::factory()->create(['template_id' => $old->id, 'trigger_id' => $trigger->id, 'store_id' => '03795-00001', 'business_date' => $date, 'due_at' => $due, 'status' => 'open', 'occurrence_key' => 'close:'.$date]);
+        }
+
+        $this->runSeeder();
+
+        $this->assertSame(['cancelled'], TaskInstance::query()->where('template_id', $old->id)->distinct()->pluck('status')->all());
+
+        foreach (self::CLOSING as $slug) {
+            $this->assertSame('2026-12-28', TaskTrigger::query()->where('template_id', $this->template($slug)->id)->sole()->starts_at->toDateString(), $slug);
+        }
+    }
+
+    public function test_the_closing_amounts_are_asked_only_after_yes(): void
+    {
+        $this->runSeeder();
+
+        $yes = fn (string $slug) => $this->step('closing-register', $slug)->only_if_yes_step_id;
+        $this->assertSame($this->step('closing-register', 'had_tips')->id, $yes('tips_amount'));
+        $this->assertSame($this->step('closing-register', 'had_tips')->id, $yes('tip_drop'));
+        $this->assertSame($this->step('closing-register', 'cash_pull')->id, $yes('cash_pull_amount'));
     }
 
     public function test_every_store_gets_the_shared_event_triggers(): void
@@ -264,7 +329,9 @@ class CatalogSeederTest extends TestCase
             foreach (self::OPENING as $slug) {
                 $this->assertSame('store_open', $trigger($slug)->sole()->type, $slug);
             }
-            $this->assertSame('store_close', $trigger('closing-cash')->sole()->type);
+            foreach (self::CLOSING as $slug) {
+                $this->assertSame('store_close', $trigger($slug)->sole()->type, $slug);
+            }
             $this->assertSame('clock_out', $trigger('register-handover-clock-out')->sole()->type);
             $this->assertSame('birthday', $trigger('happy-birthday')->sole()->type);
             $rating = $trigger('shift-rating')->sole();
@@ -436,7 +503,7 @@ class CatalogSeederTest extends TestCase
     {
         $this->runSeeder();
 
-        foreach (['confirm-employee-coming', 'employee-arrived', 'store-open-key-out', 'store-close-key-in', ...self::OPENING, 'closing-cash', 'daily-hours-validation'] as $slug) {
+        foreach (['confirm-employee-coming', 'employee-arrived', 'store-open-key-out', 'store-close-key-in', ...self::OPENING, ...self::CLOSING, 'daily-hours-validation'] as $slug) {
             $this->assertSame(['Store Manager'], $this->template($slug)->overseerRoles()->pluck('role_name')->all(), $slug);
         }
 
