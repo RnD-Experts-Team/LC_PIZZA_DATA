@@ -4,6 +4,7 @@ namespace App\Http\Controllers\API\Kpi;
 
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Kpi\SaveDoublersRequest;
+use App\Http\Requests\Kpi\SaveLcAuditAmountsRequest;
 use App\Http\Requests\Kpi\SaveManagersRequest;
 use App\Http\Requests\Kpi\SavePeriodWeeksRequest;
 use App\Http\Requests\Kpi\SaveStoreOfMonthRequest;
@@ -69,6 +70,14 @@ class KpiPeriodController extends Controller
         $this->periods->setDoublers($year, $period, $request->validated('user_ids'));
 
         return response()->json(['user_ids' => $request->validated('user_ids')]);
+    }
+
+    /** PUT /kpi/{year}/{period}/lc-audit-amounts {amounts: [{user_id, amount}, ...]}: only the people sent */
+    public function lcAuditAmounts(SaveLcAuditAmountsRequest $request, int $year, int $period): JsonResponse
+    {
+        $this->periods->setLcAuditAmounts($year, $period, $request->validated('amounts'));
+
+        return response()->json(['amounts' => $request->validated('amounts')]);
     }
 
     /** PUT /kpi/weeks/{week_start}/stores/{store_id}/managers {user_ids: [...]} */

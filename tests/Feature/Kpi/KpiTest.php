@@ -35,7 +35,11 @@ class KpiTest extends ApiTestCase
     {
         parent::setUp();
 
-        $this->artisan('migrate', ['--path' => database_path('migrations/2026_12_23_100000_create_kpi_tables.php'), '--realpath' => true, '--force' => true])->assertExitCode(0);
+        $this->artisan('migrate', ['--realpath' => true, '--force' => true, '--path' => array_map(database_path(...), [
+            'migrations/2026_12_23_000001_create_goer_reviews_tables.php',
+            'migrations/2026_12_23_100000_create_kpi_tables.php',
+            'migrations/2026_12_28_100000_add_lc_audits_to_kpi.php',
+        ])])->assertExitCode(0);
         Store::create(['id' => 2, 'store_number' => self::B, 'name' => 'Uptown', 'is_active' => true]);
         foreach ([1 => 'Ana', 2 => 'Ben', 3 => 'Cam'] as $id => $name) {
             User::query()->create(['id' => $id, 'name' => $name, 'email' => "{$name}@example.com"]);
@@ -202,6 +206,66 @@ class KpiTest extends ApiTestCase
         $this->assertEquals(80, $this->manager('Ana')['kpi']);
     }
 
+    public function test_an_lc_audit_is_gained_or_lost_by_everyone_who_ran_the_store_with_the_amount_set_for_each(): void
+    {
+        $this->score(self::A, 80);
+        $this->score(self::B, 60);
+        $this->giveRole('Store Manager', self::A, 1);
+        $this->giveRole('Store Manager', self::B, 3);
+        // Ben ran the store in another week than the audit's.
+        $this->api('PUT', 'kpi/weeks/2026-10-27/stores/'.self::A.'/managers', ['user_ids' => [1, 2]])->assertOk();
+        $this->assertEquals(['amount' => null, 'earned' => 0, 'stores' => []], $this->manager('Ana')['lc_audit']);
+
+        $this->audit(1, self::A, '2026-10-06', 0, 'FAIL 0.00%');
+        $this->audit(2, self::A, '2026-10-12', 74.5, 'PASS');
+        $this->audit(3, self::A, '2026-10-20', 0, 'FAIL', 'Self Assessment');
+        $this->audit(4, self::A, '2026-11-03', 0, 'FAIL');
+
+        // The latest one counts; what it is worth waits for the amount.
+        $ana = $this->manager('Ana')['lc_audit'];
+        $this->assertEquals([null, null, 'gain', 2], [$ana['amount'], $ana['earned'], $ana['stores'][0]['result'], $ana['stores'][0]['report_number']]);
+
+        $this->api('PUT', 'kpi/2026/11/lc-audit-amounts', ['amounts' => [['user_id' => 1, 'amount' => 30]]])->assertOk();
+        $this->api('PUT', 'kpi/2026/11/lc-audit-amounts', ['amounts' => [['user_id' => 2, 'amount' => 20]]])->assertOk();
+        $this->assertEquals([30, 20, 0], [$this->manager('Ana')['lc_audit']['earned'], $this->manager('Ben')['lc_audit']['earned'], $this->manager('Cam')['lc_audit']['earned']]);
+        $this->assertEquals(80, $this->manager('Ana')['kpi'], 'the dollars are not part of the KPI');
+
+        // The amount holds for the next periods, never for the ones before.
+        $next = collect($this->api('GET', 'kpi/2026/12')->json('managers'))->firstWhere('name', 'Ana')['lc_audit'];
+        $this->assertEquals([30, -30, 'loss'], [$next['amount'], $next['earned'], $next['stores'][0]['result']]);
+        $this->assertNull(collect($this->api('GET', 'kpi/2026/10')->json('managers'))->firstWhere('name', 'Ana')['lc_audit']['amount']);
+
+        // What was paid keeps its dollars.
+        $this->api('POST', 'kpi/2026/11/payments')->assertCreated();
+        $this->api('PUT', 'kpi/2026/11/lc-audit-amounts', ['amounts' => [['user_id' => 1, 'amount' => 25]]])->assertOk();
+        $this->assertEquals([25, 30], [$this->manager('Ana')['lc_audit']['earned'], $this->manager('Ana')['paid']['lc_audit']]);
+        $this->assertEquals(['Ana' => 30, 'Ben' => 20, 'Cam' => 0], array_column($this->api('GET', 'kpi/2026/11/payments')->json('data.0.managers'), 'lc_audit', 'name'));
+
+        // The store's own page has its audit.
+        $this->api('GET', 'stores/'.self::A.'/kpi/2026/11')->assertJsonPath('store.lc_audit.rating', 'PASS')->assertJsonPath('store.lc_audit.date', '2026-10-12');
+        $this->api('GET', 'stores/'.self::B.'/kpi/2026/11')->assertJsonPath('store.lc_audit', null);
+        $this->api('GET', 'kpi/2026/11')->assertJsonPath('stores.0.lc_audit.result', 'gain')->assertJsonPath('stores.1.lc_audit', null);
+
+        $this->api('PUT', 'kpi/2026/11/lc-audit-amounts', ['amounts' => [['user_id' => 1, 'amount' => -5]]])->assertJsonValidationErrors('amounts.0.amount');
+        $this->api('PUT', 'kpi/2026/11/lc-audit-amounts', ['amounts' => [['user_id' => 99, 'amount' => 5]]])->assertJsonValidationErrors('amounts.0.user_id');
+    }
+
+    public function test_two_audited_stores_are_averaged_and_a_plain_fail_costs_nothing(): void
+    {
+        $this->score(self::A, 80);
+        $this->giveRole('Store Manager', self::A, 1);
+        $this->giveRole('Store Manager', self::B, 1);
+        $this->api('PUT', 'kpi/2026/11/lc-audit-amounts', ['amounts' => [['user_id' => 1, 'amount' => 30]]])->assertOk();
+
+        $this->audit(1, self::A, '2026-10-08', 90.5, 'A');
+        $this->audit(2, self::B, '2026-10-09', 65, 'FAIL');
+        $this->assertEquals(15, $this->manager('Ana')['lc_audit']['earned']);
+
+        $this->audit(3, self::B, '2026-11-02', 0, 'FAIL');
+        $this->assertEquals(0, $this->manager('Ana')['lc_audit']['earned']);
+        $this->assertSame(['gain', 'loss'], array_column($this->manager('Ana')['lc_audit']['stores'], 'result'));
+    }
+
     public function test_weeks_can_be_added_and_removed_and_count_in_one_period_only(): void
     {
         $weeks = fn (int $period): array => array_column($this->api('GET', "kpi/2026/{$period}")->assertOk()->json('weeks'), 'week_start');
@@ -266,6 +330,50 @@ class KpiTest extends ApiTestCase
         $this->assertEquals(80, $kpi()['weeks'][1]['final_score']);
         $this->assertCount(2, $this->api('GET', 'score-disputes')->json('data'));
         $this->assertCount(0, $this->api('GET', 'score-disputes?pending=1')->json('data'));
+    }
+
+    public function test_disputes_say_what_their_line_lost_and_a_rejected_one_is_not_sent_again(): void
+    {
+        $week = self::WEEKS[0];
+        $this->scores[self::A][$week] = [10, 60, 25];
+        $this->scores[self::B][$week] = [20, 70, 0];
+        $this->dispute(['week_start' => $week])->assertCreated()->assertJson(['label' => 'Labor', 'lost' => 20, 'max' => 30]);
+        $this->dispute(['week_start' => $week, 'line' => 'non_negotiable'])->assertCreated()->assertJson(['label' => 'Non-negotiable', 'lost' => 25, 'max' => null]);
+        $this->api('POST', 'stores/'.self::B.'/score-disputes', ['week_start' => $week, 'line' => 'labor', 'category' => 'upper_mgmt', 'reason' => 'x'])->assertCreated();
+
+        $rows = collect($this->api('GET', 'score-disputes?per_page=2')->assertOk()->assertJsonPath('total', 3)->assertJsonPath('last_page', 2)->json('data'));
+        $this->assertEquals([[self::B, 10, 30], [self::A, 25, null]], $rows->map(fn (array $d): array => [$d['store'], $d['lost'], $d['max']])->all());
+
+        $id = $this->api('GET', 'score-disputes?per_page=2&page=2')->json('data.0.id');
+        $this->api('PUT', "score-disputes/{$id}/decision", ['approved_percent' => 0])->assertOk()->assertJson(['status' => 'rejected', 'lost' => 20]);
+        $this->dispute(['week_start' => $week])->assertJsonValidationErrors('line');
+
+        // The store's week always lists them, whatever the decision.
+        $listed = collect($this->api('GET', 'stores/'.self::A.'/kpi/2026/11')->json('store.weeks'))->firstWhere('week_start', $week)['disputes'];
+        $this->assertEqualsCanonicalizing(['rejected', 'pending'], array_column($listed, 'status'));
+
+        // A line the score no longer has.
+        unset($this->scores[self::A][$week]);
+        $this->assertNull($this->api('GET', 'score-disputes?per_page=2&page=2')->json('data.0.lost'));
+    }
+
+    public function test_a_period_that_has_not_started_lists_its_weeks_managers_and_doublers(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-10-20 12:00'));
+        $this->giveRole('Store Manager', self::A, 1);
+        $this->api('PUT', 'kpi/2026/12/doublers', ['user_ids' => [2]])->assertOk();
+
+        $period = $this->api('GET', 'kpi/2026/12')->assertOk()->assertJsonPath('stores', [])->json();
+        $this->assertSame([false, false, false, false], array_column($period['weeks'], 'is_over'));
+        $managers = collect($period['managers'])->keyBy('name');
+        $this->assertSame('Doubler', $managers['Ben']['position']);
+        $this->assertSame([], $managers['Ben']['weeks']);
+        $this->assertNull($managers['Ana']['kpi']);
+        $this->assertSame([['store' => self::A, 'final_score' => null]], $managers['Ana']['weeks'][0]['stores']);
+
+        // The same in a week that is still running.
+        $running = collect($this->api('GET', 'kpi/2026/11')->json('managers'))->firstWhere('name', 'Ana')['weeks'];
+        $this->assertContains('2026-10-20', array_column($running, 'week_start'));
     }
 
     public function test_a_dispute_needs_a_finished_week_with_lost_points_and_is_made_once(): void
@@ -368,6 +476,15 @@ class KpiTest extends ApiTestCase
 
             return Http::response(['date' => $request['date'], 'final' => $final, 'managers' => $managers]);
         }]);
+    }
+
+    private function audit(int $number, string $store, string $date, float $score, string $rating, string $type = 'Franchise Business Consultant'): void
+    {
+        DB::table('goer_reviews')->insert([
+            'report_number' => $number, 'store_number' => $store, 'form_name' => 'GOER', 'review_type' => $type, 'auditor' => 'x',
+            'review_date' => $date, 'started_at' => "{$date} 10:00:00", 'score' => $score, 'rating' => $rating,
+            'points' => 0, 'total_points' => 100, 'points_score' => $score,
+        ]);
     }
 
     private function savedManagers(): array

@@ -241,6 +241,7 @@ Route::middleware(['throttle:api', 'auth.token.store'])->where(['year' => '20\d{
     Route::put('kpi/{year}/{period}/weeks', [KpiPeriodController::class, 'weeks']);
     Route::put('kpi/{year}/{period}/store-of-month', [KpiPeriodController::class, 'storeOfMonth']);
     Route::put('kpi/{year}/{period}/doublers', [KpiPeriodController::class, 'doublers']);
+    Route::put('kpi/{year}/{period}/lc-audit-amounts', [KpiPeriodController::class, 'lcAuditAmounts']);
     Route::put('kpi/weeks/{week_start}/stores/{store_id}/managers', [KpiPeriodController::class, 'managers']);
     Route::get('kpi/{year}/{period}/flex-suggestions', [KpiPeriodController::class, 'flexSuggestions']);
     Route::get('kpi/{year}/{period}/payments', [KpiPeriodController::class, 'payments']);
