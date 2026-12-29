@@ -3,7 +3,7 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
-use App\Models\Store;
+use App\Models\Aggregation\DailyStoreSummary;
 use App\Services\Goer\GoerReviewImporter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -47,7 +47,7 @@ class GoerReviewController extends Controller
 
         // The review is kept either way; the caller shows which stores we do not have.
         $numbers = array_filter(array_column($results, 'store_number'));
-        $known = Store::whereIn('store_number', $numbers)->pluck('store_number')->all();
+        $known = DailyStoreSummary::whereIn('franchise_store', $numbers)->distinct()->pluck('franchise_store')->all();
 
         return response()->json([
             'success' => true,

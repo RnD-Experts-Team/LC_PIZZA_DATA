@@ -5,10 +5,11 @@ namespace Tests\Feature\API;
 use App\Models\GoerReview;
 use App\Models\GoerReviewAnswer;
 use App\Models\GoerReviewComment;
-use App\Models\Store;
+use App\Models\Aggregation\DailyStoreSummary;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\TestCase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
 use Tests\Concerns\FakesAuthServer;
@@ -25,7 +26,6 @@ class GoerReviewUploadTest extends TestCase
 
         $this->artisan('migrate', [
             '--path' => [
-                database_path('migrations/2026_12_03_100009_create_stores_table.php'),
                 database_path('migrations/2026_12_23_000001_create_goer_reviews_tables.php'),
             ],
             '--realpath' => true,
@@ -36,6 +36,15 @@ class GoerReviewUploadTest extends TestCase
             $table->string('name');
             $table->string('email')->unique();
             $table->rememberToken();
+            $table->timestamps();
+        });
+        // The stores we know are the ones with sales.
+        config(['database.connections.aggregation' => ['driver' => 'sqlite', 'database' => ':memory:', 'prefix' => '']]);
+        DB::purge('aggregation');
+        Schema::connection('aggregation')->create('daily_store_summary', function (Blueprint $table) {
+            $table->id();
+            $table->string('franchise_store');
+            $table->date('business_date');
             $table->timestamps();
         });
         $this->fakeAuthServer();
@@ -59,7 +68,7 @@ class GoerReviewUploadTest extends TestCase
 
     public function test_it_saves_the_whole_report_under_our_store_number(): void
     {
-        Store::create(['id' => 7, 'store_number' => '03795-00012', 'name' => 'Downtown']);
+        DailyStoreSummary::create(['franchise_store' => '03795-00012', 'business_date' => '2026-09-23']);
 
         $this->upload([self::FILENAME => $this->report()])
             ->assertOk()
