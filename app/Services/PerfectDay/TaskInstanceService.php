@@ -37,6 +37,11 @@ use Illuminate\Validation\ValidationException;
  */
 class TaskInstanceService
 {
+    /** The ingredient that is pressed ahead, and how much of the day's need should be pressed at the checklist. */
+    private const PRESSED_DOUGH = 'dough_18oz';
+
+    private const PRESSED_NOW_PERCENT = 80;
+
     public const DEFAULT_TIMEZONE = 'America/New_York';
 
     /** What a proof or a help file may be. No SVG (it runs script when opened). */
@@ -264,6 +269,7 @@ class TaskInstanceService
                 'expected' => $item->expected !== null ? (float) $item->expected : null,
                 'value' => $item->value !== null ? (float) $item->value : null,
                 'second_value' => $item->second_value !== null ? (float) $item->second_value : null,
+                'second_expected' => $item->second_expected !== null ? (float) $item->second_expected : null,
                 'resolved' => $item->resolved,
                 'note' => $item->note,
                 'flagged' => $item->flagged,
@@ -861,7 +867,9 @@ class TaskInstanceService
      * The rows an item_list step asks for at this instance, in order: the fixed rows, or the rows of
      * its source with today's expected value. A free list has none (the person adds them).
      *
-     * @return array<int, array{step_item_id: ?int, ref_key: ?string, label: string, unit: ?string, expected: ?float}>
+     * Dough & sauce rows also say whether the second number is asked, and its target.
+     *
+     * @return array<int, array{step_item_id: ?int, ref_key: ?string, label: string, unit: ?string, expected: ?float, asks_second?: bool, second_expected?: ?float}>
      */
     public function itemRows(TaskInstance $instance, TaskStep $step): array
     {
@@ -875,8 +883,11 @@ class TaskInstanceService
         };
     }
 
-    /** The active Dough & Sauce ingredients (dough only for pressed dough), expected = the projected usage. */
-    private function ingredientRows(TaskInstance $instance, bool $doughOnly): array
+    /**
+     * The active Dough & Sauce ingredients (the 18 oz only for pressed dough), expected = the projected
+     * usage. The second number, how much is pressed now, is asked for the 18 oz only, against 80% of it.
+     */
+    private function ingredientRows(TaskInstance $instance, bool $pressedOnly): array
     {
         $date = $instance->business_date->toDateString();
         // A projection that cannot be read (sales not reachable) is a missing target, flagged on the task;
@@ -893,7 +904,7 @@ class TaskInstanceService
 
         return Dough_SauceIngredient::query()
             ->where('active', true)
-            ->when($doughOnly, fn ($q) => $q->where('key', 'like', 'dough%'))
+            ->when($pressedOnly, fn ($q) => $q->where('key', self::PRESSED_DOUGH))
             ->orderBy('sort_order')
             ->orderBy('id')
             ->get(['key', 'name', 'unit'])
@@ -902,7 +913,9 @@ class TaskInstanceService
                 'ref_key' => $ingredient->key,
                 'label' => $ingredient->name,
                 'unit' => $ingredient->unit,
-                'expected' => $projected[$ingredient->key] ?? null,
+                'expected' => $expected = $projected[$ingredient->key] ?? null,
+                'asks_second' => $pressed = ! $pressedOnly && $ingredient->key === self::PRESSED_DOUGH,
+                'second_expected' => $pressed && $expected !== null ? round($expected * self::PRESSED_NOW_PERCENT / 100) : null,
             ])->values()->all();
     }
 
@@ -972,9 +985,14 @@ class TaskInstanceService
                 return round((float) $value, 4);
             };
 
+            $asksSecond = $step->item_second_label !== null && ($base['asks_second'] ?? true);
+            $secondExpected = $asksSecond ? $base['second_expected'] ?? null : null;
+            unset($base['asks_second'], $base['second_expected']);
+
             $item = $base + [
                 'value' => $number('value'),
-                'second_value' => $step->item_second_label !== null ? $number('second_value') : null,
+                'second_value' => $asksSecond ? $number('second_value') : null,
+                'second_expected' => $secondExpected === null ? null : round((float) $secondExpected, 4),
                 'resolved' => array_key_exists('resolved', $row) && $row['resolved'] !== null ? filter_var($row['resolved'], FILTER_VALIDATE_BOOLEAN) : null,
                 'note' => isset($row['note']) && trim((string) $row['note']) !== '' ? mb_substr(trim((string) $row['note']), 0, 500) : null,
             ];
@@ -1005,7 +1023,8 @@ class TaskInstanceService
     private function flagged(?string $rule, array $item): bool
     {
         return match ($rule) {
-            'below_expected' => $item['expected'] !== null && $item['value'] !== null && $item['value'] < $item['expected'],
+            'below_expected' => ($item['expected'] !== null && $item['value'] !== null && $item['value'] < $item['expected'])
+                || ($item['second_expected'] !== null && $item['second_value'] !== null && $item['second_value'] < $item['second_expected']),
             'second_differs' => $item['value'] !== null && $item['second_value'] !== null
                 && abs($item['value'] - $item['second_value']) >= 0.00005 && $item['resolved'] !== true,
             'value_positive' => $item['value'] !== null && $item['value'] > 0,
@@ -1033,6 +1052,7 @@ class TaskInstanceService
             'expected' => $item->expected !== null ? round((float) $item->expected, 4) : null,
             'value' => $item->value !== null ? round((float) $item->value, 4) : null,
             'second_value' => $item->second_value !== null ? round((float) $item->second_value, 4) : null,
+            'second_expected' => $item->second_expected !== null ? round((float) $item->second_expected, 4) : null,
             'resolved' => $item->resolved,
             'note' => $item->note,
             'flagged' => (bool) $item->flagged,
@@ -1079,10 +1099,15 @@ class TaskInstanceService
             return $result->items->isNotEmpty();
         }
 
-        $filled = $result->items->filter(fn (TaskResultItem $item) => $item->value !== null)
+        $rows = collect($this->itemRows($instance, $step));
+        // "Pressed now" is needed too, on the row that asks for it.
+        $needSecond = $step->item_second_label === null ? [] : $rows->filter(fn ($row) => $row['asks_second'] ?? false)->pluck('ref_key')->all();
+        $filled = $result->items
+            ->filter(fn (TaskResultItem $item) => $item->value !== null
+                && ($item->second_value !== null || ! in_array($item->ref_key, $needSecond, true)))
             ->map(fn (TaskResultItem $item) => $item->step_item_id ?? $item->ref_key)
             ->all();
-        $asked = collect($this->itemRows($instance, $step))->map(fn ($row) => $row['step_item_id'] ?? $row['ref_key']);
+        $asked = $rows->map(fn ($row) => $row['step_item_id'] ?? $row['ref_key']);
 
         return $asked->isNotEmpty() && $asked->every(fn ($id) => in_array($id, $filled, false));
     }

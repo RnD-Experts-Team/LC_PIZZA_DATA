@@ -1171,6 +1171,9 @@ class PerfectDayCatalogSeeder extends Seeder
                     $this->step('sauce', 'How many sauce containers do you have now?', ['answer_type' => 'decimal', 'answer_required' => true]),
                     $this->step('dough_10oz', 'How many 10 OZ dough balls do you have now?', ['answer_type' => 'decimal', 'answer_required' => true]),
                     $this->step('dough_18oz', 'How many 18 OZ dough balls do you have now?', ['answer_type' => 'decimal', 'answer_required' => true]),
+                    $this->step('picture', 'Take one picture of the dough and sauce you have left', [
+                        'proof_type' => 'photo', 'proof_required' => true,
+                    ]),
                 ],
             ],
             [
@@ -1207,28 +1210,23 @@ class PerfectDayCatalogSeeder extends Seeder
             [
                 'slug' => 'ds-daily-checklist',
                 'icon' => 'clipboard-list',
-                'name' => 'Dough and sauce checklist',
+                'name' => 'Product Quality checklist',
                 'category' => 'inventory',
                 'fill_mode' => 'store_once',
                 'overseers' => ['Store Manager'],
                 'description' => 'Enough dough and sauce for today, stickers at the make stations, stuffed crust and puffs, the prep picture on the BOH screen, and supervising the prep.',
                 'steps' => [
                     $this->step('dough_sauce_on_hand', 'Is there enough dough and sauce for today?', [
-                        'tip' => 'Count what is usable now. Each row shows the usage expected today; if you have less, enter the prep needed. Dough & Sauce planning reads these counts.',
+                        'tip' => 'Enter how many usable ones you have now. The expected amount is the average of the same weekday in the last 4 weeks. For the 18 oz, also enter how many are pressed now: the target is 80% of that average.',
                         'answer_type' => 'item_list', 'answer_required' => true,
-                        'item_source' => 'dough_sauce', 'item_value_label' => 'On hand (usable)', 'item_second_label' => 'Prep needed',
+                        'item_source' => 'dough_sauce', 'item_value_label' => 'You have now', 'item_second_label' => 'Pressed now',
                         'item_flag_rule' => 'below_expected',
                     ]),
                     $this->step('stickers_correct', 'Are the stickers correct on every ingredient at the make stations?', [
-                        'tip' => 'Check every ingredient against the labeling standard. List anything wrong below and fix it.',
+                        'tip' => 'Check every ingredient against the labeling standard. Fix anything wrong and write it in the note.',
                         'answer_type' => 'choice', 'answer_required' => true,
                         'proof_type' => 'camera', 'proof_required' => true, 'camera_tile' => 'making',
                         'choices' => [['label' => 'All correct'], ['label' => 'Exceptions found']],
-                    ]),
-                    $this->step('sticker_exceptions', 'Sticker exceptions', [
-                        'tip' => 'Only if you found exceptions: the ingredient, what was wrong in the note, and mark it corrected.',
-                        'answer_type' => 'item_list', 'item_source' => 'free', 'item_flag_rule' => 'unresolved',
-                        'exception' => 'resolve-exception',
                     ]),
                     $this->step('stuffed_crust_puffs', 'Is there enough stuffed crust and prepared puffs for today?', [
                         'tip' => 'Enter any shortage and the extra prep needed. 0 when there is enough.',
@@ -1255,8 +1253,8 @@ class PerfectDayCatalogSeeder extends Seeder
                 'category' => 'inventory',
                 'fill_mode' => 'store_once',
                 'overseers' => ['Store Manager'],
-                'description' => 'At least 85% of the projected pressed dough must be ready before 12:00.',
-                'tip' => 'Each row shows the projected need in dough balls. 85% of the total, saved before 12:00, passes; 84% does not. Without a projection the task is flagged.',
+                'description' => 'At least 85% of the pressed 18 oz dough expected today must be ready before 12:00.',
+                'tip' => 'The expected amount is the average of 18 oz dough balls used on the same weekday in the last 4 weeks. 85% of it, saved before 12:00, passes; 84% does not. Without past sales the task is flagged.',
                 'steps' => [
                     $this->step('pressed_dough_ready', 'How much pressed dough is ready?', [
                         'answer_type' => 'item_list', 'answer_required' => true,
