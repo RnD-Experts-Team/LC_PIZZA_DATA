@@ -148,18 +148,34 @@ class DoughSaucePlanService
     }
 
     /**
-     * What the store is expected to use on $date, per ingredient key (balls / containers): what it sold
-     * on the same weekday a week before, through the recipes. null for an ingredient when that day has
-     * not been aggregated: a missing projection, never 0. The Perfect Day dough & sauce tasks compare
-     * their counts with it.
+     * What the store is expected to use on $date, per ingredient key: the average of the same weekday in
+     * the four weeks before it, through the recipes, the way the plan is estimated until the day's sales
+     * are built. In the unit managers count in: 18 oz and 10 oz dough in single balls (the plan's base for
+     * 10 oz is in units of 12), sauce in containers, to the nearest half. null for an ingredient when none
+     * of the four days has sales: a missing projection, never 0. The Perfect Day dough & sauce tasks
+     * compare their counts with it.
      *
      * @return array<string, float|null>
      */
     public function projectedUsage(string $store, CarbonInterface $date): array
     {
-        $plan = $this->dailyPlan($store, Carbon::parse($date->toDateString())->subWeek());
+        $day   = Carbon::parse($date->toDateString());
+        $dates = array_map(fn (int $weeks) => $day->copy()->subWeeks($weeks)->toDateString(), [4, 3, 2, 1]);
 
-        return collect($plan['ingredients'])->mapWithKeys(fn (array $row) => [$row['key'] => $row['base']])->all();
+        $sales  = $this->salesByDateAndItem($store, $dates, false);
+        $totals = $this->multiply($sales, $this->recipeMap($dates));
+
+        return $this->ingredients()->mapWithKeys(function ($ingredient) use ($sales, $totals) {
+            // A day without sales of this ingredient is left out of the average, not counted as 0.
+            $average = collect($totals)->pluck($ingredient->key)->filter(fn ($value) => $value !== null)->avg()
+                ?? ($sales === [] ? null : 0.0);
+
+            return [$ingredient->key => match (true) {
+                $average === null => null,
+                $ingredient->key === 'sauce' => round($average / ((float) $ingredient->divisor ?: 1.0) * 2) / 2,
+                default => round($average),
+            }];
+        })->all();
     }
 
     /**
