@@ -16,14 +16,14 @@ class BaseTableProcessorTest extends TestCase
         $testData = [
             [
                 'franchise_store' => '03795',
-                'business_date' => '2025-11-29',
+                'business_date' => now()->toDateString(),
                 'order_id' => 'ORD001',
                 'gross_sales' => '25.99',
                 'customer_count' => '2',
             ]
         ];
 
-        $count = $processor->process($testData, '2025-11-29');
+        $count = $processor->process($testData, now()->toDateString());
 
         $this->assertEquals(1, $count);
 
@@ -41,14 +41,14 @@ class BaseTableProcessorTest extends TestCase
         $testData = [
             [
                 'franchise_store' => '03795',
-                'business_date' => '2025-11-29',
+                'business_date' => now()->toDateString(),
                 'order_id' => 'ORD001',
                 'gross_sales' => '25.99',
                 'customer_count' => '2',
             ]
         ];
 
-        $processor->process($testData, '2025-11-29');
+        $processor->process($testData, now()->toDateString());
 
         $record = DB::connection('operational')
             ->table('detail_orders_hot')
@@ -64,7 +64,7 @@ class BaseTableProcessorTest extends TestCase
     {
         $processor = new DetailOrdersProcessor();
 
-        $count = $processor->process([], '2025-11-29');
+        $count = $processor->process([], now()->toDateString());
 
         $this->assertEquals(0, $count);
     }
@@ -78,17 +78,17 @@ class BaseTableProcessorTest extends TestCase
         $testData = [
             [
                 'franchise_store' => '03795',
-                'business_date' => '2025-11-29',
+                'business_date' => now()->toDateString(),
                 'order_id' => 'ORD001',
                 'gross_sales' => '25.99',
             ]
         ];
 
-        $processor->process($testData, '2025-11-29');
+        $processor->process($testData, now()->toDateString());
 
         // Update same record
         $testData[0]['gross_sales'] = '30.00';
-        $processor->process($testData, '2025-11-29');
+        $processor->process($testData, now()->toDateString());
 
         $record = DB::connection('operational')
             ->table('detail_orders_hot')
@@ -109,6 +109,8 @@ class BaseTableProcessorTest extends TestCase
     /** @test */
     public function a_reimported_store_day_drops_orders_the_source_no_longer_has()
     {
+        $day = now()->subDays(3)->toDateString();
+        $nextDay = now()->subDays(2)->toDateString();
         $row = fn (string $date, string $order, string $royalty) => [
             'franchise_store' => '03795-00004',
             'business_date' => $date,
@@ -117,16 +119,16 @@ class BaseTableProcessorTest extends TestCase
             'royalty_obligation' => $royalty,
         ];
 
-        // First import: the source files order 1261109 under 11-17.
+        // First import: the source files order 1261109 under the first day.
         (new DetailOrdersProcessor())->process([
-            $row('2026-11-17', '1261100', '10.00'),
-            $row('2026-11-17', '1261109', '11.98'),
-        ], '2026-11-17');
+            $row($day, '1261100', '10.00'),
+            $row($day, '1261109', '11.98'),
+        ], $day);
 
         // Later imports (each a new processor, like every daily import): the source moved
-        // 1261109 to 11-18, so the 11-17 file no longer lists it.
-        (new DetailOrdersProcessor())->process([$row('2026-11-17', '1261100', '10.00')], '2026-11-17');
-        (new DetailOrdersProcessor())->process([$row('2026-11-18', '1261109', '11.98')], '2026-11-18');
+        // 1261109 to the next day, so the first day's file no longer lists it.
+        (new DetailOrdersProcessor())->process([$row($day, '1261100', '10.00')], $day);
+        (new DetailOrdersProcessor())->process([$row($nextDay, '1261109', '11.98')], $nextDay);
 
         $orders = DB::connection('operational')->table('detail_orders_hot')
             ->orderBy('business_date')->orderBy('order_id')
@@ -134,15 +136,16 @@ class BaseTableProcessorTest extends TestCase
             ->map(fn ($r) => substr((string) $r->business_date, 0, 10) . ' ' . $r->order_id)
             ->all();
 
-        $this->assertSame(['2026-11-17 1261100', '2026-11-18 1261109'], $orders);
+        $this->assertSame(["{$day} 1261100", "{$nextDay} 1261109"], $orders);
     }
 
     /** @test */
     public function an_order_listed_twice_in_one_file_keeps_one_row()
     {
-        $row = ['franchise_store' => '03795-00004', 'business_date' => '2026-11-17', 'order_id' => '1', 'transaction_type' => 'Original'];
+        $day = now()->subDays(3)->toDateString();
+        $row = ['franchise_store' => '03795-00004', 'business_date' => $day, 'order_id' => '1', 'transaction_type' => 'Original'];
 
-        (new DetailOrdersProcessor())->process([$row + ['gross_sales' => '5.00'], $row + ['gross_sales' => '6.00']], '2026-11-17');
+        (new DetailOrdersProcessor())->process([$row + ['gross_sales' => '5.00'], $row + ['gross_sales' => '6.00']], $day);
 
         $rows = DB::connection('operational')->table('detail_orders_hot')->get();
         $this->assertCount(1, $rows);
