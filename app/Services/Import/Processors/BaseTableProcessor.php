@@ -2,6 +2,7 @@
 
 namespace App\Services\Import\Processors;
 
+use App\Services\Database\DatabaseRouter;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -47,19 +48,6 @@ abstract class BaseTableProcessor
         return self::STRATEGY_UPSERT;
     }
 
-
-    protected function getDatabaseConnection(): string
-    {
-        return 'operational';
-    }
-
-    /**
-     * Get table suffix (_hot or _archive)
-     */
-    protected function getTableSuffix(): string
-    {
-        return $this->getDatabaseConnection() === 'operational' ? '_hot' : '_archive';
-    }
 
     /**
      * Get chunk size for bulk operations
@@ -137,23 +125,51 @@ abstract class BaseTableProcessor
             return 0;
         }
 
-        $tableName = $this->getTableName() . $this->getTableSuffix();
-        $connection = $this->getDatabaseConnection();
         $strategy = $this->getImportStrategy();
 
         // Map, transform and validate data
         $transformed = $this->mapTransformAndValidate($data, $business_date);
 
         if (empty($transformed)) {
-            Log::warning("No valid data after transformation", ['table' => $tableName]);
+            Log::warning("No valid data after transformation", ['table' => $this->getTableName()]);
             return 0;
         }
 
-        // Execute import based on strategy
-        $count = $this->executeImport($transformed, $business_date, $tableName, $connection, $strategy);
+        // Recent days live in <table>_hot, older days in <table>_archive: write each row
+        // where DatabaseRouter reads its day from.
+        $recent = [];
+        $old = [];
+        foreach ($transformed as $row) {
+            if ($this->belongsToArchive($row['business_date'])) {
+                $old[] = $row;
+            } else {
+                $recent[] = $row;
+            }
+        }
 
+        $count = 0;
+        if ($recent !== []) {
+            $count += $this->executeImport($recent, $business_date, $this->getTableName() . '_hot', 'operational', $strategy);
+        }
+        if ($old !== []) {
+            $count += $this->executeImport($old, $business_date, $this->getTableName() . '_archive', 'archive', $strategy);
+        }
 
         return $count;
+    }
+
+    /**
+     * First business date of the hot tables, fixed for the whole import: a file read
+     * across midnight must not have one day split between the two databases.
+     */
+    private ?string $firstHotDate = null;
+
+    private function belongsToArchive(?string $businessDate): bool
+    {
+        $this->firstHotDate ??= DatabaseRouter::getCutoffDate()->toDateString();
+        $date = $this->parseDate($businessDate);
+
+        return $date !== null && $date < $this->firstHotDate;
     }
 
     /**
@@ -191,9 +207,11 @@ abstract class BaseTableProcessor
         string $connection,
         string $strategy
     ): int {
-        return DB::connection($connection)->transaction(function () use ($data, $business_date, $tableName, $connection, $strategy) {
+        return DB::connection($connection)->transaction(function () use ($data, $tableName, $connection, $strategy) {
             if ($strategy === self::STRATEGY_REPLACE) {
-                $this->deleteExistingData($business_date, $tableName, $connection);
+                foreach ($data as $row) {
+                    $this->deletePartitionOnce($connection, $tableName, (string) $row['franchise_store'], (string) $row['business_date']);
+                }
             }
 
             $totalImported = 0;
@@ -220,17 +238,6 @@ abstract class BaseTableProcessor
     }
 
     /**
-     * Delete existing data for business date
-     */
-    protected function deleteExistingData(string $business_date, string $tableName, string $connection): void
-    {
-        $deleted = DB::connection($connection)
-            ->table($tableName)
-            ->where('business_date', $business_date)
-            ->delete();
-    }
-
-    /**
      * Partitions already cleared by this processor instance during the current
      * import run (see deletePartitionOnce()).
      */
@@ -248,6 +255,9 @@ abstract class BaseTableProcessor
      * leaving only whichever chunk happened to touch that partition last. The
      * automated daily import (LCReportDataService) calls process() exactly once
      * per file, so it's unaffected either way.
+     *
+     * For an archived day, rows still waiting in the hot table are cleared too:
+     * the archive mover would otherwise add them next to the new ones.
      */
     protected function deletePartitionOnce(string $connection, string $tableName, string $store, string $date): void
     {
@@ -262,6 +272,14 @@ abstract class BaseTableProcessor
             ->where('franchise_store', $store)
             ->where('business_date', $date)
             ->delete();
+
+        if ($connection === 'archive') {
+            DB::connection('operational')
+                ->table($this->getTableName() . '_hot')
+                ->where('franchise_store', $store)
+                ->where('business_date', $date)
+                ->delete();
+        }
 
         $this->clearedPartitions[$key] = true;
     }
