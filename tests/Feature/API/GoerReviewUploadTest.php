@@ -159,4 +159,27 @@ class GoerReviewUploadTest extends TestCase
         $this->upload([self::FILENAME => $this->report()])->assertForbidden();
         $this->assertSame(0, GoerReview::count());
     }
+
+    public function test_the_csv_export_needs_the_secret_and_keeps_to_the_range(): void
+    {
+        config(['services.x_secret_key' => 'test-secret']);
+        $this->upload([self::FILENAME => $this->report()])->assertOk();
+        $review = GoerReview::sole();
+        $url = '/api/reports/goer-reviews?start_date=%s&end_date=%s';
+        $key = ['X-Secret-Key' => 'test-secret'];
+
+        $this->get(sprintf($url, '2026-09-24', '2026-09-24'))->assertUnauthorized();
+        $this->get('/api/reports/goer-reviews?start_date=2026-09-24', $key)->assertUnprocessable();
+
+        $lines = explode("\n", trim($this->get(sprintf($url, '2026-09-24', '2026-09-24'), $key)->assertOk()->streamedContent()));
+        $this->assertCount(2, $lines);
+        $row = array_combine(str_getcsv($lines[0], ',', '"', ''), str_getcsv($lines[1], ',', '"', ''));
+        $this->assertSame('264179', $row['Report Number']);
+        $this->assertSame('03795-00012', $row['Store']);
+        $this->assertSame('2026-09-24', $row['Review Date']);
+        $this->assertSame((string) $review->score, $row['Score']);
+        $this->assertSame((string) $review->answers()->where('is_auto_fail', true)->count(), $row['Auto Fail Answers']);
+
+        $this->assertCount(1, explode("\n", trim($this->get(sprintf($url, '2026-09-25', '2026-09-30'), $key)->streamedContent())));
+    }
 }
