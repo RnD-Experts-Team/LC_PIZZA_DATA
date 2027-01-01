@@ -109,6 +109,8 @@ Route::get('/reports/employees/{store}/{date}', [EmployeeReportController::class
 Route::get('/reports/scheduling-insights/{store}', [ReportsController::class, 'schedulingInsights'])->middleware(['throttle:api', 'throttle:api-heavy', 'auth.token.store']);
 
 Route::get('/reports/pricing-kpi', [PricingKpiController::class, 'export'])->middleware(['throttle:service-secret', 'throttle:api-export', 'auth.secret.key']);
+// Little Caesars' reviews (LC Audits) of every store as CSV: ?start_date=&end_date=. Read by the MOS scorecard workbook.
+Route::get('/reports/goer-reviews', [GoerReviewController::class, 'export'])->middleware(['throttle:service-secret', 'throttle:api-export', 'auth.secret.key']);
 Route::get('/reports/lc-archive-zip/{date}', [LcArchiveExportController::class, 'download'])->middleware(['throttle:api', 'throttle:api-export', 'auth.token.store']);
 
 Route::prefix('engine')->middleware(['throttle:api', 'auth.token.store'])->group(function () {
